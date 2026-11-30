@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% from "_macros.html" import filter_chips %}
+{% block title %}Vaardigheden — {{ team.name }} — VolleyStats{% endblock %}
+{% block content %}
+{% set VIEW_HINT = {
+  'self':  'Laatste zelfevaluatie per vaardigheid (technisch, 20-80).',
+  'coach': 'Gemiddelde van de laatste score van elke coach (technisch, 20-80).',
+  'gap':   'Zelfevaluatie min coachscore. Positief = speler schat zichzelf hoger in dan de coach. Onder elk verschil staat zelf / coach.'
+} %}
+<div class="page-header">
+  <h1>Vaardigheden &mdash; {{ team.short_name or team.name }}</h1>
+  <a href="{{ url_for('team_positions', team_id=team.id) }}" class="btn btn-outline btn-sm">Posities</a>
+</div>
+
+{% call filter_chips('Weergave:') %}
+  <a href="{{ url_for('team_capabilities', team_id=team.id, view='self') }}" class="set-chip {% if view == 'self' %}active{% endif %}">Zelfevaluatie</a>
+  <a href="{{ url_for('team_capabilities', team_id=team.id, view='coach') }}" class="set-chip {% if view == 'coach' %}active{% endif %}">Coach</a>
+  <a href="{{ url_for('team_capabilities', team_id=team.id, view='gap') }}" class="set-chip {% if view == 'gap' %}active{% endif %}">Verschil</a>
+{% endcall %}
+
+{% if not matrix.rows %}
+<div class="card"><p style="color:var(--muted);margin:0">Geen spelers in dit team.</p></div>
+{% elif not matrix.caps %}
+<div class="card"><p style="color:var(--muted);margin:0">Geen actieve technische vaardigheden geconfigureerd.</p></div>
+{% else %}
+<div class="card">
+  <p class="cap-matrix-hint">
+    {{ VIEW_HINT[view] }}
+    Zelfevaluatie ingevuld: {{ matrix.counts.self }}/{{ matrix.rows|length }} spelers &middot;
+    coachscores: {{ matrix.counts.coach }}/{{ matrix.rows|length }}.
+  </p>
+  <div class="table-scroll-wrap">
+    <table class="table cap-matrix" id="cap-matrix">
+      <thead>
+        <tr>
+          <th data-sort-type="number">Nr</th>
+          <th data-sort-type="text">Naam</th>
+          {% for label in matrix.caps %}
+          <th data-sort-type="number" class="cap-matrix-cell">{{ label }}</th>
+          {% endfor %}
+          <th data-sort-type="number" class="cap-matrix-cell cap-matrix-overall">Totaal</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in matrix.rows %}
+        <tr>
+          <td>{{ p.number or '' }}</td>
+          <td><a href="{{ url_for('roster_detail', profile_id=p.profile_id) }}">{{ p.name | title }}</a></td>
+          {% for c in p.views[view] %}
+          <td class="cap-matrix-cell{{ ' cap-matrix-overall' if loop.last }} {{ c.css }}"
+              {% if c.value is not none %}data-sort-value="{{ c.value }}"{% endif %}>{{ c.text }}{% if view == 'gap' and c.detail %}<span class="cap-matrix-detail">{{ c.detail }}</span>{% endif %}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr class="cap-matrix-avg">
+          <td></td>
+          <td>Teamgemiddelde</td>
+          {% for c in matrix.averages[view] %}
+          <td class="cap-matrix-cell{{ ' cap-matrix-overall' if loop.last }} {{ c.css }}">{{ c.text }}{% if view == 'gap' and c.detail %}<span class="cap-matrix-detail">{{ c.detail }}</span>{% endif %}</td>
+          {% endfor %}
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  <div class="cap-matrix-legend">
+    {% set kind = 'gap' if view == 'gap' else 'heat' %}
+    <span class="cap-matrix-legend-label">{{ 'Speler lager' if view == 'gap' else 'Laag' }}</span>
+    {% for i in range(15 if view == 'gap' else 9) %}<span class="cap-matrix-swatch {{ kind }}-s{{ i }}"></span>{% endfor %}
+    <span class="cap-matrix-legend-label">{{ 'Speler hoger' if view == 'gap' else 'Hoog' }}</span>
+    <span class="cap-matrix-legend-label">
+      {% if view == 'gap' %}
+      Kleurstap = 5 punten per vaardigheid, 3 punten in Totaal.
+      {% else %}
+      Neutraal = 50. Kleurstap = 7 punten per vaardigheid, 3 punten in Totaal.
+      {% endif %}
+    </span>
+  </div>
+</div>
+{% if static_report and view == 'gap' %}{% include static_report %}{% endif %}
+{% endif %}
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var table = document.getElementById('cap-matrix');
+  if (!table) return;
+  table.querySelectorAll('th[data-sort-type]').forEach(function (th) {
+    th.classList.add('sortable');
+    var arrow = document.createElement('span');
+    arrow.className = 'sort-arrow';
+    th.appendChild(arrow);
+    th.addEventListener('click', function () {
+      var colIndex = Array.prototype.indexOf.call(th.parentElement.children, th);
+      var type = th.getAttribute('data-sort-type');
+      var asc = th.getAttribute('data-sort-dir') !== 'asc';
+      table.querySelectorAll('th[data-sort-type]').forEach(function (h) {
+        h.removeAttribute('data-sort-dir');
+        var a = h.querySelector('.sort-arrow');
+        if (a) a.textContent = '';
+      });
+      th.setAttribute('data-sort-dir', asc ? 'asc' : 'desc');
+      arrow.textContent = asc ? '\u25B2' : '\u25BC';
+      var tbody = table.querySelector('tbody');
+      var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+      rows.sort(function (r1, r2) {
+        var c1 = r1.children[colIndex], c2 = r2.children[colIndex];
+        if (type === 'number') {
+          var n1 = parseFloat(c1.getAttribute('data-sort-value') || c1.textContent);
+          var n2 = parseFloat(c2.getAttribute('data-sort-value') || c2.textContent);
+          var v1 = isNaN(n1) ? -Infinity : n1;
+          var v2 = isNaN(n2) ? -Infinity : n2;
+          return asc ? v1 - v2 : v2 - v1;
+        }
+        var t1 = c1.textContent.trim().toLowerCase();
+        var t2 = c2.textContent.trim().toLowerCase();
+        if (t1 < t2) return asc ? -1 : 1;
+        if (t1 > t2) return asc ? 1 : -1;
+        return 0;
+      });
+      rows.forEach(function (r) { tbody.appendChild(r); });
+    });
+  });
+});
+</script>
+{% endblock %}

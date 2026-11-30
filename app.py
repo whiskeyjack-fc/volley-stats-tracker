@@ -4,12 +4,13 @@ import sqlite3
 import csv
 import io
 import re
+import math
 import json
 import unicodedata
 import requests
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, UTC
-from flask import Flask, render_template, request, redirect, url_for, jsonify, make_response, g, flash, session
+from flask import Flask, render_template, request, redirect, url_for, jsonify, make_response, g, flash, session, abort
 from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -1047,6 +1048,104 @@ def _heat_class(avg):
     if avg < 65:
         return "heat-high"
     return "heat-very-high"
+
+CAPABILITY_VIEWS = ('self', 'coach', 'gap')
+# Static, hand-written analyses keyed by team id; shown under the gap view only
+STATIC_CAPABILITY_REPORTS = {2: "_team_capabilities_report_hp3.html"}
+
+# (center, step, max_level) per view and column kind: one colour level per `step` points away from
+# `center`, up to `max_level` levels each side. Totals are means over several capabilities so they
+# cluster in a narrower band than single 5-step capability scores and need a finer scale. The gap
+# scale has more levels because differences between self and coach can be large.
+MATRIX_SCALES = {
+    ("heat", "cap"):   (50, 7, 4),
+    ("heat", "total"): (50, 3, 4),
+    ("gap",  "cap"):   (0, 5, 7),
+    ("gap",  "total"): (0, 3, 7),
+}
+
+def _scale_class(kind, column, value):
+    """CSS class `{kind}-s{N}` with N from 0 to 2*max_level (the middle index is neutral); kind is 'heat' or 'gap'."""
+    if value is None:
+        return ""
+    center, step, max_level = MATRIX_SCALES[(kind, column)]
+    level = max(-max_level, min(max_level, math.floor((value - center) / step + 0.5)))
+    return f"{kind}-s{level + max_level}"
+
+def _matrix_cell(view, value, decimals, column="cap"):
+    if value is None:
+        return {"value": None, "text": "—", "css": ""}
+    if view == "gap":
+        text = f"{value:+.{decimals}f}"
+        return {"value": value, "text": "0" if float(text) == 0 else text, "css": _scale_class("gap", column, value)}
+    return {"value": value, "text": f"{value:.{decimals}f}", "css": _scale_class("heat", column, value)}
+
+def _team_capability_matrix(db, roster):
+    """Player × technical-capability comparison of latest self and coach scores, plus their gap (self − coach).
+
+    `roster` is a list of dicts with profile_id/name/number. Per-capability cells use the 5-step
+    rounded score; the trailing "overall" column uses the unrounded mean for finer comparison.
+    Returns {"caps": [labels], "rows": [...], "averages": {view: [cells]}, "counts": {...}}.
+    """
+    technical_caps = [cap for cap in _get_capabilities(db) if cap["category"] == "technical"]
+    n = len(technical_caps)
+    overall = _overall_capability_scores(db, [r["profile_id"] for r in roster])
+
+    def column_values(summary):
+        if not summary:
+            return [None] * (n + 1)
+        capped = [None if b["score"] is None else int(round(b["score"] / 5) * 5) for b in summary["breakdown"]]
+        return capped + [summary["raw"]]
+
+    def cells(view, values, cap_decimals=0):
+        return [_matrix_cell(view, v, 1 if i == n else cap_decimals, "total" if i == n else "cap")
+                for i, v in enumerate(values)]
+
+    def add_detail(by_view):
+        """Attach a "self / coach" caption to each gap cell so the gap view shows the underlying scores."""
+        for gap_cell, self_cell, coach_cell in zip(by_view["gap"], by_view["self"], by_view["coach"]):
+            if self_cell["value"] is not None or coach_cell["value"] is not None:
+                gap_cell["detail"] = f"{self_cell['text']} / {coach_cell['text']}"
+        return by_view
+
+    per_view = {view: [] for view in CAPABILITY_VIEWS}
+    rows = []
+    counts = {"self": 0, "coach": 0}
+    for r in roster:
+        scores = overall.get(r["profile_id"], {})
+        self_v = column_values(scores.get("self"))
+        coach_v = column_values(scores.get("coach"))
+        counts["self"] += scores.get("self") is not None
+        counts["coach"] += scores.get("coach") is not None
+        values = {
+            "self": self_v,
+            "coach": coach_v,
+            "gap": [None if s is None or c is None else s - c for s, c in zip(self_v, coach_v)],
+        }
+        for view in CAPABILITY_VIEWS:
+            per_view[view].append(values[view])
+        rows.append({
+            "profile_id": r["profile_id"],
+            "name":       r["name"],
+            "number":     r["number"],
+            "views":      add_detail({view: cells(view, values[view]) for view in CAPABILITY_VIEWS}),
+        })
+
+    averages = {}
+    for view in CAPABILITY_VIEWS:
+        column_means = []
+        for i in range(n + 1):
+            col = [v[i] for v in per_view[view] if v[i] is not None]
+            column_means.append(sum(col) / len(col) if col else None)
+        averages[view] = cells(view, column_means, cap_decimals=1)
+    add_detail(averages)
+
+    return {
+        "caps":     [cap["label_nl"] for cap in technical_caps],
+        "rows":     rows,
+        "averages": averages,
+        "counts":   counts,
+    }
 
 STAT_RESULTS = {
     "serve":    ["error", "1-serve", "2-serve", "3-serve", "ace"],
@@ -2838,6 +2937,43 @@ def team_positions(team_id):
         captain_available=captain_available,
         POSITIONS=POSITIONS,
         POSITION_NL=POSITION_NL,
+    )
+
+
+@app.route("/teams/<int:team_id>/capabilities")
+@login_required
+def team_capabilities(team_id):
+    db = get_db()
+    tcond, tparams = _team_cond()
+    team = db.execute(f"SELECT * FROM club_teams WHERE id=?{tcond}", [team_id] + tparams).fetchone()
+    if not team:
+        return "Team not found", 404
+
+    season_row = db.execute(
+        "SELECT season_id FROM club_team_season_info WHERE team_id=? ORDER BY season_id DESC LIMIT 1",
+        (team_id,)
+    ).fetchone()
+    season_id = season_row["season_id"] if season_row else None
+    if not _can_view_team_capabilities(db, current_user, team_id, season_id):
+        abort(403)
+
+    view = request.args.get("view", "self")
+    if view not in CAPABILITY_VIEWS:
+        view = "self"
+
+    roster = db.execute(
+        "SELECT ctp.profile_id, ctp.name, COALESCE(pp.number, ctp.number) AS number FROM club_team_players ctp "
+        "LEFT JOIN player_profiles pp ON pp.id = ctp.profile_id "
+        "WHERE ctp.team_id=? AND ctp.season_id IS ? AND ctp.profile_id IS NOT NULL "
+        "AND (ctp.roles IS NULL OR ctp.roles = '' OR ctp.roles LIKE '%player%') "
+        "ORDER BY ctp.name COLLATE NOCASE",
+        (team_id, season_id)
+    ).fetchall()
+    matrix = _team_capability_matrix(db, [dict(r) for r in roster])
+
+    return render_template(
+        "team_capabilities.html", team=team, view=view, matrix=matrix,
+        static_report=STATIC_CAPABILITY_REPORTS.get(team_id),
     )
 
 

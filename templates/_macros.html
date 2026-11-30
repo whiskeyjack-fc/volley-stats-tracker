@@ -215,7 +215,7 @@
      short_name   — optional short-name badge (accent colour)
      sub_label    — optional sub-label shown in muted colour (e.g. division)
      description  — optional description text (muted, display:block)
-
+     positions_url / capabilities_url — optional links rendered as extra outline buttons
    Use {% call %} to provide an optional body section rendered below the
    header row, still inside .team-card-item (e.g. a Team Staff panel).
 
@@ -231,7 +231,7 @@
 #}
 {% macro card_with_actions(name, edit_url, delete_url, show_actions=True, gap='.65rem',
                             edit_label='Bewerken', player_count=None, short_name=None,
-                            sub_label=None, description=None, positions_url=None) %}
+                            sub_label=None, description=None, positions_url=None, capabilities_url=None) %}
 <div class="team-card-item" style="flex-direction:column;align-items:stretch;gap:{{ gap }}">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem">
     <div class="team-card-info">
@@ -241,9 +241,10 @@
       {% if player_count is not none %}<span class="team-card-count">{{ player_count }} {{ 'lid' if player_count == 1 else 'leden' }}</span>{% endif %}
       {% if description %}<span style="font-size:0.82rem;color:var(--muted);display:block;margin-top:.2rem">{{ description }}</span>{% endif %}
     </div>
-    {% if show_actions or positions_url %}
+    {% if show_actions or positions_url or capabilities_url %}
     <div class="team-card-actions">
       {% if positions_url %}<a href="{{ positions_url }}" class="btn btn-sm btn-outline">Posities</a>{% endif %}
+      {% if capabilities_url %}<a href="{{ capabilities_url }}" class="btn btn-sm btn-outline">Vaardigheden</a>{% endif %}
       {% if show_actions %}
       <a href="{{ edit_url }}" class="btn btn-sm btn-outline">{{ edit_label }}</a>
       <form method="POST" action="{{ delete_url }}" style="display:inline"

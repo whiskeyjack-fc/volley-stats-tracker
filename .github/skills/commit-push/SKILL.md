@@ -1,8 +1,8 @@
 ---
-agent: agent
-description: Stage all changes, commit with a message, and push to the remote. Use when you want to commit and push, git commit, or save changes to GitHub.
+name: commit-push
+description: "Stage all changes, commit with a message, and push to the remote. Use when you want to commit and push, git commit, or save changes to GitHub."
+disable-model-invocation: true
 ---
-
 Commit all local changes and push to the remote. Follow these steps:
 
 1. Run `git status` to show what will be committed.

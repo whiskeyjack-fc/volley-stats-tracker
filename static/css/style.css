@@ -2117,4 +2117,55 @@ body.modal-open { overflow: hidden; }
 .heat-very-high { background: var(--heat-very-high); }
 .compare-checkbox { margin-right: .4rem; flex-shrink: 0; }
 
+/* ── Team capability matrix (team_capabilities.html) ───────────────────── */
+/* Diverging scales. heat: 9 levels (s4 = neutral), red → green.
+   gap: 15 levels (s7 = neutral), player lower = yellow → orange, player higher = blue → violet. */
+:root {
+  --heat-s0: rgba(232, 81, 74, .46);  --heat-s1: rgba(232, 81, 74, .34);
+  --heat-s2: rgba(232, 81, 74, .22);  --heat-s3: rgba(232, 81, 74, .11);
+  --heat-s4: rgba(255, 255, 255, .04);
+  --heat-s5: rgba(62, 207, 111, .11); --heat-s6: rgba(62, 207, 111, .22);
+  --heat-s7: rgba(62, 207, 111, .34); --heat-s8: rgba(62, 207, 111, .46);
+  --gap-s0:  rgba(249, 115, 22, .60); --gap-s1:  rgba(248, 129, 29, .51);
+  --gap-s2:  rgba(248, 143, 37, .42); --gap-s3:  rgba(247, 158, 44, .34);
+  --gap-s4:  rgba(246, 172, 51, .26); --gap-s5:  rgba(246, 186, 59, .18);
+  --gap-s6:  rgba(245, 200, 66, .10);
+  --gap-s7:  rgba(255, 255, 255, .04);
+  --gap-s8:  rgba(79, 142, 247, .10); --gap-s9:  rgba(89, 134, 247, .18);
+  --gap-s10: rgba(99, 125, 247, .26); --gap-s11: rgba(109, 117, 247, .34);
+  --gap-s12: rgba(119, 109, 246, .42); --gap-s13: rgba(129, 100, 246, .51);
+  --gap-s14: rgba(139, 92, 246, .60);
+}
+.heat-s0 { background: var(--heat-s0); } .heat-s1 { background: var(--heat-s1); }
+.heat-s2 { background: var(--heat-s2); } .heat-s3 { background: var(--heat-s3); }
+.heat-s4 { background: var(--heat-s4); }
+.heat-s5 { background: var(--heat-s5); } .heat-s6 { background: var(--heat-s6); }
+.heat-s7 { background: var(--heat-s7); } .heat-s8 { background: var(--heat-s8); }
+.gap-s0  { background: var(--gap-s0); }  .gap-s1  { background: var(--gap-s1); }
+.gap-s2  { background: var(--gap-s2); }  .gap-s3  { background: var(--gap-s3); }
+.gap-s4  { background: var(--gap-s4); }  .gap-s5  { background: var(--gap-s5); }
+.gap-s6  { background: var(--gap-s6); }  .gap-s7  { background: var(--gap-s7); }
+.gap-s8  { background: var(--gap-s8); }  .gap-s9  { background: var(--gap-s9); }
+.gap-s10 { background: var(--gap-s10); } .gap-s11 { background: var(--gap-s11); }
+.gap-s12 { background: var(--gap-s12); } .gap-s13 { background: var(--gap-s13); }
+.gap-s14 { background: var(--gap-s14); }
+.cap-matrix-hint { color: var(--muted); font-size: 0.85rem; margin: 0 0 .75rem; }
+.cap-matrix .cap-matrix-cell { text-align: center; min-width: 4.5rem; }
+.cap-matrix .cap-matrix-overall { font-weight: 700; border-left: 1px solid var(--border); }
+.cap-matrix-detail { display: block; font-size: 0.68rem; font-weight: 400; color: var(--text-muted); white-space: nowrap; }
+.cap-matrix tfoot td { font-weight: 600; border-top: 2px solid var(--border); }
+.cap-matrix-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin-top: .75rem; font-size: 0.72rem; color: var(--muted); }
+.cap-matrix-legend .cap-matrix-legend-label { margin: 0 .35rem; }
+.cap-matrix-swatch { display: inline-block; width: 1.4rem; height: .9rem; border-radius: 3px; }
+.cap-report { margin-top: 1rem; }
+.cap-report-summary { cursor: pointer; font-weight: 600; transition: color .15s; }
+.cap-report-summary:hover { color: var(--accent); }
+.cap-report-body { margin-top: .75rem; font-size: 0.9rem; line-height: 1.5; }
+.cap-report-h { font-size: 0.95rem; text-transform: uppercase; margin: 1.25rem 0 .5rem; }
+.cap-report-table { margin: .5rem 0; }
+.cap-report-table td:not(:first-child), .cap-report-table th:not(:first-child) { white-space: nowrap; }
+@media (max-width: 600px) {
+  .cap-matrix .cap-matrix-cell { min-width: 3.5rem; }
+}
+
 

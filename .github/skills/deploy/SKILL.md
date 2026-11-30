@@ -1,8 +1,8 @@
 ---
-agent: agent
+name: deploy
 description: Deploy the latest code to PythonAnywhere by running deploy.sh on the server and reloading the web app.
+disable-model-invocation: true
 ---
-
 Deploy the latest code to PythonAnywhere using the REST API. Follow these steps exactly:
 
 ## Step 0 — Push local changes to GitHub

@@ -41,6 +41,7 @@
       delete_url=url_for('delete_team', team_id=t.id),
       show_actions=can_view_all(),
       positions_url=url_for('team_positions', team_id=t.id),
+      capabilities_url=url_for('team_capabilities', team_id=t.id) if team_can_see_capabilities[t.id] else None,
       gap='.65rem',
       player_count=team_player_counts[t.id],
       short_name=t.season_short_name or t.short_name,

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import _can_view_team_capabilities, _overall_capability_scores
+from app import _can_view_team_capabilities, _overall_capability_scores, _scale_class, _team_capability_matrix
 
 
 @pytest.fixture
@@ -71,3 +71,58 @@ def test_overall_scores_technical_only_and_separate_sources(db):
         "breakdown": [{"label": "Aanval", "score": None}, {"label": "Serve", "score": 30}],
     }
     assert scores[2] == {"coach": None, "self": None}
+
+
+def test_team_matrix_self_coach_and_gap(db):
+    db.executescript("""
+        INSERT INTO player_capability_scores (player_id, capability, score, created_by, created_at, source) VALUES
+            (1, 'serve', 60, 10, '2026-01-01', 'coach'),
+            (1, 'attack', 50, 10, '2026-01-01', 'coach'),
+            (1, 'serve', 70, NULL, '2026-01-01', 'self'),
+            (1, 'serve', 75, NULL, '2026-02-01', 'self'),
+            (2, 'serve', 40, NULL, '2026-01-01', 'self');
+    """)
+    roster = [{"profile_id": 1, "name": "a", "number": "1"}, {"profile_id": 2, "name": "b", "number": "2"}]
+    matrix = _team_capability_matrix(db, roster)
+
+    assert matrix["caps"] == ["Aanval", "Serve"]
+    assert matrix["counts"] == {"self": 2, "coach": 1}
+    p1 = matrix["rows"][0]["views"]
+    assert [c["text"] for c in p1["self"]] == ["—", "75", "75.0"]
+    assert [c["text"] for c in p1["coach"]] == ["50", "60", "55.0"]
+    # no gap where either side is unrated; latest self score (75) is used, not the first
+    assert [c["text"] for c in p1["gap"]] == ["—", "+15", "+20.0"]
+    assert p1["gap"][1]["css"] == "gap-s10"
+    assert p1["gap"][2]["css"] == "gap-s14"
+    # gap cells carry "self / coach" so the gap view still shows the underlying scores
+    assert [c.get("detail") for c in p1["gap"]] == ["— / 50", "75 / 60", "75.0 / 55.0"]
+    assert matrix["rows"][1]["views"]["gap"][1]["detail"] == "40 / —"
+    # player 2 has no coach score at all
+    assert [c["text"] for c in matrix["rows"][1]["views"]["gap"]] == ["—", "—", "—"]
+    assert [c["text"] for c in matrix["averages"]["self"]] == ["—", "57.5", "57.5"]
+    assert [c["text"] for c in matrix["averages"]["gap"]] == ["—", "+15.0", "+20.0"]
+
+
+@pytest.mark.parametrize("kind,column,value,css", [
+    ("heat", "cap", None, ""),
+    ("heat", "cap", 50, "heat-s4"),
+    ("heat", "cap", 20, "heat-s0"),
+    ("heat", "cap", 80, "heat-s8"),
+    ("heat", "cap", 55, "heat-s5"),
+    # totals use a finer scale: 56 is already two steps above neutral, but only one for a capability
+    ("heat", "total", 56.2, "heat-s6"),
+    ("heat", "cap", 56, "heat-s5"),
+    ("gap", "cap", -5, "gap-s6"),
+    ("gap", "cap", 2, "gap-s7"),
+    ("gap", "cap", 20, "gap-s11"),
+    ("gap", "cap", 25, "gap-s12"),
+    ("gap", "cap", 30, "gap-s13"),
+    ("gap", "cap", 35, "gap-s14"),
+    ("gap", "cap", -20, "gap-s3"),
+    ("gap", "cap", -25, "gap-s2"),
+    ("gap", "cap", -30, "gap-s1"),
+    ("gap", "total", 9.4, "gap-s10"),
+    ("gap", "total", -30, "gap-s0"),
+])
+def test_scale_class(kind, column, value, css):
+    assert _scale_class(kind, column, value) == css
