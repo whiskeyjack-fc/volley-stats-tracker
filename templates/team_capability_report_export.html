@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ report.title }} — {{ team.short_name or team.name }}</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2rem 1rem; background: #f3f4f7; color: #1b1e2b;
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 16px; line-height: 1.6;
+  }
+  .doc { max-width: 900px; margin: 0 auto; background: #ffffff; padding: 2.5rem 3rem; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+  .doc-meta { color: #5b6275; font-size: .85rem; margin: 0 0 .25rem; text-transform: uppercase; letter-spacing: .04em; }
+  .doc-title { font-size: 1.6rem; line-height: 1.25; margin: 0 0 1.5rem; padding-bottom: .75rem; border-bottom: 2px solid #1b1e2b; }
+  .toolbar { max-width: 900px; margin: 0 auto 1rem; text-align: right; }
+  .toolbar button { font: inherit; font-size: .85rem; padding: .4rem .9rem; border: 1px solid #1b1e2b; background: #1b1e2b; color: #fff; border-radius: 6px; cursor: pointer; }
+  .toolbar button:hover { opacity: .85; }
+  .doc-body { overflow-wrap: anywhere; }
+  .doc-body h1, .doc-body h2, .doc-body h3, .doc-body h4 { line-height: 1.3; break-after: avoid; page-break-after: avoid; }
+  .doc-body h1, .doc-body h2 { font-size: 1.2rem; margin: 2rem 0 .75rem; padding-bottom: .3rem; border-bottom: 1px solid #c9cdd9; }
+  .doc-body h3 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; color: #2b4acb; }
+  .doc-body h4 { font-size: .8rem; margin: 1.25rem 0 .4rem; text-transform: uppercase; letter-spacing: .04em; color: #5b6275; }
+  .doc-body p { margin: 0 0 .9rem; }
+  .doc-body ul, .doc-body ol { margin: 0 0 1rem; padding-left: 1.5rem; }
+  .doc-body li { margin-bottom: .5rem; }
+  .doc-body li > ul, .doc-body li > ol { margin-top: .5rem; }
+  .doc-body a { color: #2b4acb; }
+  .doc-body hr { border: 0; border-top: 1px solid #c9cdd9; margin: 1.5rem 0; }
+  .doc-body blockquote { margin: 0 0 1rem; padding: .5rem 1rem; border-left: 3px solid #2b4acb; background: #f3f4f7; color: #3a3f52; break-inside: avoid; }
+  .doc-body code { background: #eef0f5; padding: .1rem .3rem; border-radius: 4px; font-size: .85em; }
+  .doc-body pre { background: #eef0f5; padding: .75rem 1rem; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; break-inside: avoid; }
+  .doc-body pre code { padding: 0; background: none; }
+  .table-scroll-wrap { overflow-x: auto; margin: .5rem 0 1.1rem; }
+  .doc-body table { border-collapse: collapse; width: 100%; font-size: .88rem; line-height: 1.4; }
+  .doc-body th, .doc-body td { padding: .4rem .6rem; border: 1px solid #c9cdd9; text-align: left; vertical-align: top; }
+  .doc-body th { background: #e6e9f2; font-weight: 700; }
+  .doc-body tbody tr:nth-child(even) { background: #f7f8fb; }
+  .doc-body thead { display: table-header-group; }
+  .doc-body tr { break-inside: avoid; page-break-inside: avoid; }
+
+  @media (max-width: 600px) {
+    body { padding: 0; }
+    .doc { padding: 1.25rem 1rem; border-radius: 0; box-shadow: none; }
+    .toolbar { padding: .5rem 1rem 0; }
+  }
+
+  @page { size: A4; margin: 15mm; }
+  @media print {
+    body { background: #ffffff; padding: 0; font-size: 10.5pt; line-height: 1.5; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .doc { max-width: none; padding: 0; box-shadow: none; border-radius: 0; }
+    .toolbar { display: none; }
+    .table-scroll-wrap { overflow: visible; }
+    .doc-body table { font-size: 9pt; }
+    .doc-body a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<div class="toolbar"><button type="button" onclick="window.print()">Afdrukken / opslaan als PDF</button></div>
+<main class="doc">
+  <p class="doc-meta">{{ team.name }} &middot; {{ report.report_date }}</p>
+  <h1 class="doc-title">{{ report.title }}</h1>
+  <article class="doc-body">{{ body | safe }}</article>
+</main>
+</body>
+</html>

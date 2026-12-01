@@ -2170,6 +2170,9 @@ body.modal-open { overflow: hidden; }
 .cap-report-edit > summary:hover { color: var(--accent); }
 .cap-report-edit form { margin-top: .75rem; }
 .cap-report-actions { margin-top: .75rem; }
+.cap-report-downloads { display: flex; align-items: center; gap: .75rem; margin-bottom: .75rem; }
+.cap-report-download-md { font-size: 0.8rem; color: var(--gray); transition: color .15s; }
+.cap-report-download-md:hover { color: var(--accent); }
 input[type="file"] { font-size: 0.85rem; color: var(--text); max-width: 100%; }
 
 /* Rendered markdown analyses: one shared look for every upload */

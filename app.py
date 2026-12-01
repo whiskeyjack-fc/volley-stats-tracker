@@ -3140,6 +3140,41 @@ def team_capability_report_delete(team_id, report_id):
     flash("Analyse verwijderd.", "success")
     return redirect(url_for("team_capabilities", team_id=team_id, view=request.form.get("view") or "self"))
 
+def _report_download_filename(team, report, ext):
+    raw = f"analyse {team['short_name'] or team['name']} {report['report_date']} {report['title']}"
+    ascii_text = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")[:80] or "analyse"
+    return f"{slug}.{ext}"
+
+@app.route("/teams/<int:team_id>/capabilities/reports/<int:report_id>/download")
+@login_required
+def team_capability_report_download(team_id, report_id):
+    db = get_db()
+    team = _capability_report_access(db, team_id)
+    if not team:
+        return "Team not found", 404
+    report = db.execute(
+        "SELECT id, title, report_date, content_md FROM team_capability_reports WHERE id=? AND team_id=?",
+        (report_id, team_id)
+    ).fetchone()
+    if not report:
+        return "Report not found", 404
+
+    fmt = request.args.get("format", "html")
+    if fmt == "md":
+        resp = make_response(report["content_md"])
+        resp.headers["Content-Type"] = "text/markdown; charset=utf-8"
+    else:
+        fmt = "html"
+        resp = make_response(render_template(
+            "team_capability_report_export.html", team=team, report=report,
+            body=_render_markdown(report["content_md"]),
+        ))
+        resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    resp.headers["Content-Disposition"] = f'attachment; filename="{_report_download_filename(team, report, fmt)}"'
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
 
 @app.route("/teams/<int:team_id>/captain-order", methods=["POST"])
 @login_required

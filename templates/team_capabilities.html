@@ -113,6 +113,10 @@
       <span class="cap-report-title">{{ r.title }}</span>
     </summary>
     <div class="cap-report-body">
+      <div class="cap-report-downloads">
+        <a href="{{ url_for('team_capability_report_download', team_id=team.id, report_id=r.id) }}" class="btn btn-outline btn-sm">Downloaden</a>
+        <a href="{{ url_for('team_capability_report_download', team_id=team.id, report_id=r.id, format='md') }}" class="cap-report-download-md">Markdown</a>
+      </div>
       <details class="cap-report-edit">
         <summary>Bewerken of verwijderen</summary>
         <form method="post" action="{{ url_for('team_capability_report_update', team_id=team.id, report_id=r.id) }}" enctype="multipart/form-data">

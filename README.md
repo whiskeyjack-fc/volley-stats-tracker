@@ -25,7 +25,7 @@ A web-based Flask/SQLite application for volleyball clubs. Beyond live match tra
 - **Trainer assignment** — assign or remove specific trainer accounts per team
 - **Team capability scores** — sortable coach and self-assessment averages (technical, 20–80) in the `/teams` member table, visible only to coordinators/admins and the team's own head/assistant coaches and assigned trainers
 - **Team positions** (`/teams/<id>/positions`) — heatmap of player-to-position fit based on capability scores vs. position weights, plus a captain/co-captain order editor
-- **Team capability comparison** (`/teams/<id>/capabilities`) — sortable player × technical-capability matrix of the latest self-assessment, coach score, or the gap between them (`?view=self|coach|gap`), with a team-average row; same visibility rule as the team capability scores above. Markdown analyses (`.md`, rendered server-side with `markdown-it-py`, raw HTML escaped) can be uploaded below the heatmap in every view; each has a date and can be updated (title, date, replacement file) or removed
+- **Team capability comparison** (`/teams/<id>/capabilities`) — sortable player × technical-capability matrix of the latest self-assessment, coach score, or the gap between them (`?view=self|coach|gap`), with a team-average row; same visibility rule as the team capability scores above. Markdown analyses (`.md`, rendered server-side with `markdown-it-py`, raw HTML escaped) can be uploaded below the heatmap in every view; each has a date and can be updated (title, date, replacement file) or removed, and downloaded as a self-contained, print-optimised HTML file (light theme, inline CSS, "Afdrukken / opslaan als PDF" button; `?format=md` returns the original Markdown)
 - **Capabilities & position-weight settings** (`/settings/capabilities`, `/settings/position-weights`) — coordinator/admin-only configuration of rateable traits and their importance per position
 
 ### Training Groups
@@ -81,7 +81,7 @@ PlayerStats/
 │   ├── player_report.html              # Cross-game player stats & position recommendations
 │   ├── roster_list.html / roster_detail.html / roster_form.html
 │   ├── roster_import.html / roster_import_federation.html
-│   ├── team_list.html / team_form.html / team_positions.html / team_capabilities.html
+│   ├── team_list.html / team_form.html / team_positions.html / team_capabilities.html / team_capability_report_export.html
 │   ├── position_weights_form.html      # Position-to-capability weight grid
 │   ├── training_groups.html / training_group_form.html / training_group_detail.html
 │   ├── kit_list.html / kit_detail.html / kit_form.html / kit_import.html / kit_log.html
