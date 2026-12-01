@@ -25,7 +25,7 @@ A web-based Flask/SQLite application for volleyball clubs. Beyond live match tra
 - **Trainer assignment** — assign or remove specific trainer accounts per team
 - **Team capability scores** — sortable coach and self-assessment averages (technical, 20–80) in the `/teams` member table, visible only to coordinators/admins and the team's own head/assistant coaches and assigned trainers
 - **Team positions** (`/teams/<id>/positions`) — heatmap of player-to-position fit based on capability scores vs. position weights, plus a captain/co-captain order editor
-- **Team capability comparison** (`/teams/<id>/capabilities`) — sortable player × technical-capability matrix of the latest self-assessment, coach score, or the gap between them (`?view=self|coach|gap`), with a team-average row; same visibility rule as the team capability scores above
+- **Team capability comparison** (`/teams/<id>/capabilities`) — sortable player × technical-capability matrix of the latest self-assessment, coach score, or the gap between them (`?view=self|coach|gap`), with a team-average row; same visibility rule as the team capability scores above. Markdown analyses (`.md`, rendered server-side with `markdown-it-py`, raw HTML escaped) can be uploaded below the heatmap in every view; each has a date and can be updated (title, date, replacement file) or removed
 - **Capabilities & position-weight settings** (`/settings/capabilities`, `/settings/position-weights`) — coordinator/admin-only configuration of rateable traits and their importance per position
 
 ### Training Groups

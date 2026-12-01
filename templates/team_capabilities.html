@@ -78,8 +78,73 @@
     </span>
   </div>
 </div>
-{% if static_report and view == 'gap' %}{% include static_report %}{% endif %}
 {% endif %}
+
+<section class="cap-uploads">
+  <h2 class="chart-title">Analyses</h2>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+    <p class="auth-error {{ 'cap-upload-ok' if category == 'success' }}">{{ message }}</p>
+    {% endfor %}
+  {% endwith %}
+
+  <form method="post" action="{{ url_for('team_capability_report_add', team_id=team.id) }}" enctype="multipart/form-data" class="card cap-upload-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="view" value="{{ view }}">
+    <div class="field-row">
+      <label>Markdown-bestand (.md)
+        <input type="file" name="md_file" accept=".md,.markdown,.txt,text/markdown,text/plain" required>
+      </label>
+      <label>Titel (optioneel)
+        <input type="text" name="title" maxlength="200" placeholder="Standaard: eerste kop of bestandsnaam">
+      </label>
+      <label>Datum
+        <input type="date" name="report_date" value="{{ today }}" required>
+      </label>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm">Uploaden</button></div>
+  </form>
+
+  {% for r in reports %}
+  <details class="card cap-report" {% if loop.first %}open{% endif %}>
+    <summary class="cap-report-summary">
+      <span class="cap-report-date">{{ r.report_date }}</span>
+      <span class="cap-report-title">{{ r.title }}</span>
+    </summary>
+    <div class="cap-report-body">
+      <details class="cap-report-edit">
+        <summary>Bewerken of verwijderen</summary>
+        <form method="post" action="{{ url_for('team_capability_report_update', team_id=team.id, report_id=r.id) }}" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="view" value="{{ view }}">
+          <div class="field-row">
+            <label>Titel
+              <input type="text" name="title" value="{{ r.title }}" maxlength="200" required>
+            </label>
+            <label>Datum
+              <input type="date" name="report_date" value="{{ r.report_date }}" required>
+            </label>
+            <label>Vervang bestand (optioneel)
+              <input type="file" name="md_file" accept=".md,.markdown,.txt,text/markdown,text/plain">
+            </label>
+          </div>
+          <div class="actions cap-report-actions">
+            <button type="submit" class="btn btn-primary btn-sm">Opslaan</button>
+            <button type="submit" class="btn btn-danger btn-sm"
+                    formaction="{{ url_for('team_capability_report_delete', team_id=team.id, report_id=r.id) }}"
+                    formenctype="application/x-www-form-urlencoded"
+                    onclick="return confirm('Deze analyse verwijderen?')">Verwijderen</button>
+          </div>
+        </form>
+      </details>
+      <article class="cap-report-md">{{ r.html | safe }}</article>
+    </div>
+  </details>
+  {% else %}
+  <p class="cap-matrix-hint">Nog geen analyses geüpload.</p>
+  {% endfor %}
+</section>
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {

@@ -4,3 +4,4 @@ flask-limiter>=3.5.0
 flask-wtf>=1.2.0
 gunicorn>=21.0.0
 requests>=2.31.0
+markdown-it-py>=3.0.0

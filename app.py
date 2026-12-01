@@ -9,6 +9,7 @@ import json
 import unicodedata
 import requests
 import xml.etree.ElementTree as ET
+import markdown_it
 from datetime import datetime, timedelta, UTC
 from flask import Flask, render_template, request, redirect, url_for, jsonify, make_response, g, flash, session, abort
 from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
@@ -420,6 +421,17 @@ def init_db():
             created_at TEXT NOT NULL,
             updated_at TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS team_capability_reports (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            team_id     INTEGER NOT NULL REFERENCES club_teams(id),
+            title       TEXT NOT NULL,
+            report_date TEXT NOT NULL,
+            content_md  TEXT NOT NULL,
+            created_at  TEXT NOT NULL,
+            created_by  INTEGER REFERENCES users(id),
+            updated_at  TEXT
+        );
     """)
     db.commit()
     db.close()
@@ -601,6 +613,16 @@ def migrate_db():
             created_by INTEGER REFERENCES users(id),
             created_at TEXT NOT NULL,
             updated_at TEXT
+        )""",
+        """CREATE TABLE IF NOT EXISTS team_capability_reports (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            team_id     INTEGER NOT NULL REFERENCES club_teams(id),
+            title       TEXT NOT NULL,
+            report_date TEXT NOT NULL,
+            content_md  TEXT NOT NULL,
+            created_at  TEXT NOT NULL,
+            created_by  INTEGER REFERENCES users(id),
+            updated_at  TEXT
         )""",
     ]:
         try:
@@ -1050,8 +1072,6 @@ def _heat_class(avg):
     return "heat-very-high"
 
 CAPABILITY_VIEWS = ('self', 'coach', 'gap')
-# Static, hand-written analyses keyed by team id; shown under the gap view only
-STATIC_CAPABILITY_REPORTS = {2: "_team_capabilities_report_hp3.html"}
 
 # (center, step, max_level) per view and column kind: one colour level per `step` points away from
 # `center`, up to `max_level` levels each side. Totals are means over several capabilities so they
@@ -2971,10 +2991,154 @@ def team_capabilities(team_id):
     ).fetchall()
     matrix = _team_capability_matrix(db, [dict(r) for r in roster])
 
+    reports = []
+    for r in db.execute(
+        "SELECT id, title, report_date, content_md FROM team_capability_reports "
+        "WHERE team_id=? ORDER BY report_date DESC, id DESC", (team_id,)
+    ).fetchall():
+        reports.append({
+            "id": r["id"], "title": r["title"], "report_date": r["report_date"],
+            "html": _render_markdown(r["content_md"]),
+        })
+
     return render_template(
-        "team_capabilities.html", team=team, view=view, matrix=matrix,
-        static_report=STATIC_CAPABILITY_REPORTS.get(team_id),
+        "team_capabilities.html", team=team, view=view, matrix=matrix, reports=reports,
+        today=datetime.now(UTC).strftime("%Y-%m-%d"),
     )
+
+
+MAX_CAPABILITY_REPORT_BYTES = 1024 * 1024
+
+# CommonMark + GFM tables/strikethrough. Raw HTML is escaped (html=False) and unsafe link schemes are
+# rejected by the parser, so the rendered output is safe to mark as such in templates.
+_report_md = markdown_it.MarkdownIt("commonmark", {"html": False, "breaks": False}).enable(["table", "strikethrough"])
+
+def _render_markdown(text):
+    # The report title is already shown in the row header, so a leading "# Title" would repeat it
+    text = re.sub(r"\A\s*#[ \t]+[^\n]*\n?", "", text, count=1)
+    html = _report_md.render(text)
+    return html.replace("<table>", '<div class="table-scroll-wrap"><table>').replace("</table>", "</table></div>")
+
+def _capability_report_access(db, team_id):
+    """Returns the team row if the current user may manage its capability reports, else None (404) / aborts (403)."""
+    tcond, tparams = _team_cond()
+    team = db.execute(f"SELECT * FROM club_teams WHERE id=?{tcond}", [team_id] + tparams).fetchone()
+    if not team:
+        return None
+    season_row = db.execute(
+        "SELECT season_id FROM club_team_season_info WHERE team_id=? ORDER BY season_id DESC LIMIT 1",
+        (team_id,)
+    ).fetchone()
+    if not _can_view_team_capabilities(db, current_user, team_id, season_row["season_id"] if season_row else None):
+        abort(403)
+    return team
+
+def _read_report_upload(file_storage):
+    """Returns (text, error); text is None when no file was supplied."""
+    if not file_storage or not file_storage.filename:
+        return None, None
+    if not file_storage.filename.lower().endswith((".md", ".markdown", ".txt")):
+        return None, "Alleen .md-bestanden zijn toegestaan."
+    raw = file_storage.read(MAX_CAPABILITY_REPORT_BYTES + 1)
+    if len(raw) > MAX_CAPABILITY_REPORT_BYTES:
+        return None, "Bestand is te groot (max 1 MB)."
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None, "Bestand moet UTF-8 gecodeerd zijn."
+    if not text.strip():
+        return None, "Bestand is leeg."
+    return text, None
+
+def _parse_report_date(value):
+    try:
+        return datetime.strptime((value or "").strip(), "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+def _default_report_title(text, filename):
+    m = re.search(r"^#\s+(.+?)\s*#*\s*$", text or "", re.MULTILINE)
+    if m:
+        return m.group(1)[:200]
+    return os.path.splitext(os.path.basename(filename or ""))[0][:200] or "Analyse"
+
+@app.route("/teams/<int:team_id>/capabilities/reports", methods=["POST"])
+@login_required
+def team_capability_report_add(team_id):
+    db = get_db()
+    if not _capability_report_access(db, team_id):
+        return "Team not found", 404
+    back = url_for("team_capabilities", team_id=team_id, view=request.form.get("view") or "self")
+    text, err = _read_report_upload(request.files.get("md_file"))
+    if err or text is None:
+        flash(err or "Kies een .md-bestand om te uploaden.", "error")
+        return redirect(back)
+    report_date = _parse_report_date(request.form.get("report_date"))
+    if not report_date:
+        flash("Ongeldige datum.", "error")
+        return redirect(back)
+    title = (request.form.get("title") or "").strip()[:200] or _default_report_title(text, request.files["md_file"].filename)
+    db.execute(
+        "INSERT INTO team_capability_reports (team_id, title, report_date, content_md, created_at, created_by) "
+        "VALUES (?,?,?,?,?,?)",
+        (team_id, title, report_date, text, datetime.now(UTC).isoformat(), current_user.id)
+    )
+    db.commit()
+    flash("Analyse toegevoegd.", "success")
+    return redirect(back)
+
+@app.route("/teams/<int:team_id>/capabilities/reports/<int:report_id>/update", methods=["POST"])
+@login_required
+def team_capability_report_update(team_id, report_id):
+    db = get_db()
+    if not _capability_report_access(db, team_id):
+        return "Team not found", 404
+    back = url_for("team_capabilities", team_id=team_id, view=request.form.get("view") or "self")
+    row = db.execute(
+        "SELECT id, title FROM team_capability_reports WHERE id=? AND team_id=?", (report_id, team_id)
+    ).fetchone()
+    if not row:
+        return "Report not found", 404
+    report_date = _parse_report_date(request.form.get("report_date"))
+    if not report_date:
+        flash("Ongeldige datum.", "error")
+        return redirect(back)
+    title = (request.form.get("title") or "").strip()[:200] or row["title"]
+    text, err = _read_report_upload(request.files.get("md_file"))
+    if err:
+        flash(err, "error")
+        return redirect(back)
+    now = datetime.now(UTC).isoformat()
+    if text is not None:
+        cur = db.execute(
+            "UPDATE team_capability_reports SET title=?, report_date=?, content_md=?, updated_at=? "
+            "WHERE id=? AND team_id=?", (title, report_date, text, now, report_id, team_id)
+        )
+    else:
+        cur = db.execute(
+            "UPDATE team_capability_reports SET title=?, report_date=?, updated_at=? "
+            "WHERE id=? AND team_id=?", (title, report_date, now, report_id, team_id)
+        )
+    if cur.rowcount == 0:
+        return "Report not found", 404
+    db.commit()
+    flash("Analyse bijgewerkt.", "success")
+    return redirect(back)
+
+@app.route("/teams/<int:team_id>/capabilities/reports/<int:report_id>/delete", methods=["POST"])
+@login_required
+def team_capability_report_delete(team_id, report_id):
+    db = get_db()
+    if not _capability_report_access(db, team_id):
+        return "Team not found", 404
+    cur = db.execute(
+        "DELETE FROM team_capability_reports WHERE id=? AND team_id=?", (report_id, team_id)
+    )
+    if cur.rowcount == 0:
+        return "Report not found", 404
+    db.commit()
+    flash("Analyse verwijderd.", "success")
+    return redirect(url_for("team_capabilities", team_id=team_id, view=request.form.get("view") or "self"))
 
 
 @app.route("/teams/<int:team_id>/captain-order", methods=["POST"])

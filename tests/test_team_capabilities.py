@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import _can_view_team_capabilities, _overall_capability_scores, _scale_class, _team_capability_matrix
+from app import _render_markdown, _can_view_team_capabilities, _overall_capability_scores, _scale_class, _team_capability_matrix
 
 
 @pytest.fixture
@@ -126,3 +126,12 @@ def test_team_matrix_self_coach_and_gap(db):
 ])
 def test_scale_class(kind, column, value, css):
     assert _scale_class(kind, column, value) == css
+
+
+def test_render_markdown_nests_tables_in_lists_and_escapes_html():
+    md = "# Titel\n\n1. **Een**\n2. **Twee**\n\n   | a | b |\n   |---|---|\n   | 1 | 2 |\n\n3. Drie <script>alert(1)</script>\n"
+    html = _render_markdown(md)
+    assert "<h1>" not in html
+    assert html.count("<li>") == 3
+    assert '<div class="table-scroll-wrap"><table>' in html
+    assert "<script>" not in html

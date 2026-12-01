@@ -2161,9 +2161,48 @@ body.modal-open { overflow: hidden; }
 .cap-report-summary { cursor: pointer; font-weight: 600; transition: color .15s; }
 .cap-report-summary:hover { color: var(--accent); }
 .cap-report-body { margin-top: .75rem; font-size: 0.9rem; line-height: 1.5; }
-.cap-report-h { font-size: 0.95rem; text-transform: uppercase; margin: 1.25rem 0 .5rem; }
-.cap-report-table { margin: .5rem 0; }
-.cap-report-table td:not(:first-child), .cap-report-table th:not(:first-child) { white-space: nowrap; }
+.cap-uploads { margin-top: 1.5rem; }
+.cap-upload-ok { color: var(--green); border-color: var(--green); }
+.cap-upload-form { margin-bottom: 1rem; }
+.cap-report-date { color: var(--gray); font-weight: 400; margin-right: .5rem; font-variant-numeric: tabular-nums; }
+.cap-report-edit { margin-bottom: 1.25rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border); }
+.cap-report-edit > summary { cursor: pointer; font-size: 0.8rem; color: var(--gray); transition: color .15s; }
+.cap-report-edit > summary:hover { color: var(--accent); }
+.cap-report-edit form { margin-top: .75rem; }
+.cap-report-actions { margin-top: .75rem; }
+input[type="file"] { font-size: 0.85rem; color: var(--text); max-width: 100%; }
+
+/* Rendered markdown analyses: one shared look for every upload */
+.cap-report-md { max-width: 60rem; overflow-wrap: anywhere; font-size: 0.92rem; line-height: 1.65; }
+.cap-report-md > :first-child { margin-top: 0; }
+.cap-report-md > :last-child { margin-bottom: 0; }
+.cap-report-md h1, .cap-report-md h2, .cap-report-md h3, .cap-report-md h4 { line-height: 1.3; font-weight: 700; }
+.cap-report-md h1, .cap-report-md h2 { font-size: 1.05rem; margin: 2rem 0 .75rem; padding-bottom: .4rem; border-bottom: 1px solid var(--border); }
+.cap-report-md h3 { font-size: 0.95rem; margin: 1.5rem 0 .5rem; color: var(--accent); }
+.cap-report-md h4 { font-size: 0.72rem; margin: 1.25rem 0 .4rem; text-transform: uppercase; letter-spacing: .04em; color: var(--gray); }
+.cap-report-md p { margin: 0 0 .9rem; }
+.cap-report-md ul, .cap-report-md ol { margin: 0 0 1rem; padding-left: 1.5rem; }
+.cap-report-md li { margin-bottom: .55rem; padding-left: .25rem; }
+.cap-report-md li::marker { color: var(--gray); }
+.cap-report-md li > p { margin-bottom: .5rem; }
+.cap-report-md li > ul, .cap-report-md li > ol { margin: .5rem 0 0; }
+.cap-report-md strong { color: var(--text); font-weight: 700; }
+.cap-report-md em { color: var(--text-muted); }
+.cap-report-md a { color: var(--accent); }
+.cap-report-md hr { border: 0; border-top: 1px solid var(--border); margin: 1.5rem 0; }
+.cap-report-md blockquote { margin: 0 0 1rem; padding: .5rem 1rem; border-left: 3px solid var(--accent); background: var(--surface2); border-radius: 0 6px 6px 0; color: var(--text-muted); }
+.cap-report-md blockquote > :last-child { margin-bottom: 0; }
+.cap-report-md code { background: var(--surface2); padding: .1rem .35rem; border-radius: 4px; font-size: 0.85em; }
+.cap-report-md pre { background: var(--surface2); border-radius: 8px; padding: .75rem 1rem; overflow-x: auto; margin: 0 0 1rem; }
+.cap-report-md pre code { padding: 0; background: none; }
+.cap-report-md .table-scroll-wrap { margin: .5rem 0 1.1rem; }
+.cap-report-md table { border-collapse: collapse; width: 100%; font-size: 0.85rem; line-height: 1.4; }
+.cap-report-md th, .cap-report-md td { padding: .45rem .75rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.cap-report-md th { color: var(--gray); font-weight: 600; font-size: 0.72rem; text-transform: uppercase; white-space: nowrap; }
+.cap-report-md td:not(:first-child) { white-space: nowrap; }
+.cap-report-md td:first-child { min-width: 9rem; }
+.cap-report-md tbody tr:nth-child(even) { background: var(--split-fill); }
+.cap-report-md tbody tr:hover { background: var(--surface2); }
 @media (max-width: 600px) {
   .cap-matrix .cap-matrix-cell { min-width: 3.5rem; }
 }
