@@ -125,18 +125,21 @@ def _uid_cond():
         return "", []
     return " AND user_id=?", [current_user.id]
 
-def _team_cond():
+def _team_cond(alias=""):
     """Return (sql AND fragment, params) scoping club_teams queries to trainer's assigned teams.
     A trainer has access to a team if they appear in club_team_trainers OR their linked
     player_profile has a non-player role in club_team_players for that team.
+    Pass the club_teams table alias (e.g. "ct") when the query joins other tables with an
+    `id` column, otherwise the unqualified `id` is ambiguous.
     Returns ('', []) for coordinator/admin roles who see all teams."""
     if can_view_all():
         return "", []
     uid = current_user.id
+    col = f"{alias}.id" if alias else "id"
     profile_id = getattr(current_user, "profile_id", None)
     if profile_id:
         return (
-            " AND id IN ("
+            f" AND {col} IN ("
             "SELECT team_id FROM club_team_trainers WHERE user_id=?"
             " UNION "
             "SELECT team_id FROM club_team_players "
@@ -144,7 +147,7 @@ def _team_cond():
             ")",
             [uid, profile_id],
         )
-    return " AND id IN (SELECT team_id FROM club_team_trainers WHERE user_id=?)", [uid]
+    return f" AND {col} IN (SELECT team_id FROM club_team_trainers WHERE user_id=?)", [uid]
 
 def _collect_profile_ids(form_values):
     """Deduplicate a list of player_profile_id form values.
@@ -2497,7 +2500,7 @@ def delete_game(game_id):
 @login_required
 def team_list():
     db = get_db()
-    tcond, tparams = _team_cond()
+    tcond, tparams = _team_cond("ct")
     ucond, uparams = _uid_cond()
     q                = request.args.get('q', '').strip()
     active_season_id = request.args.get('season', type=int)
