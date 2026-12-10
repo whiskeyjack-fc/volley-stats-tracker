@@ -515,7 +515,6 @@ def migrate_db():
         "ALTER TABLE players ADD COLUMN profile_id INTEGER REFERENCES player_profiles(id)",
         "ALTER TABLE club_team_players ADD COLUMN profile_id INTEGER REFERENCES player_profiles(id)",
         "ALTER TABLE users ADD COLUMN profile_id INTEGER REFERENCES player_profiles(id)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_club_team_players_profile ON club_team_players(team_id, profile_id) WHERE profile_id IS NOT NULL",
         "ALTER TABLE player_profiles ADD COLUMN federation_id TEXT",
         "ALTER TABLE club_teams ADD COLUMN division TEXT",
         "ALTER TABLE club_teams ADD COLUMN short_name TEXT",
