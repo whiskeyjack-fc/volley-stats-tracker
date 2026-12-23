@@ -43,6 +43,7 @@ A web-based Flask/SQLite application for volleyball clubs. Beyond live match tra
 - **Person conflicts** (`/conflicts/persons`) — overlapping coach and player commitments, including estimated travel
 - **Travel estimates** (`/settings/travel-times`) — coordinators/admins maintain one-way times between the home hall and away venues; missing estimates use a flagged 30-minute default. This conservative model does not calculate direct travel between away venues.
 - Match schedules are sourced from a federation (Volleyadmin2) XML feed, refreshable on demand or via manual XML upload
+- Conflict timelines show the opponent (`vs` home / `@` away) inside the match bar, with the full name in the tooltip
 
 ### Accounts & Administration
 - **Multi-trainer support** — each trainer has their own account; data is fully isolated per user

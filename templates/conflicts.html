@@ -119,7 +119,7 @@
         <span class="conflict-group-count">{{ group.matches | length }} wedstrijd{{ 'en' if group.matches | length != 1 else '' }}</span>
       </div>
       {% set ns = namespace(tl=[]) %}
-      {% for m in group.matches %}{% set ns.tl = ns.tl + [{'aanvangsuur': m.aanvangsuur, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg)}] %}{% endfor %}
+      {% for m in group.matches %}{% set ns.tl = ns.tl + [{'aanvangsuur': m.aanvangsuur, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg}] %}{% endfor %}
       <div class="conflict-timeline" data-min-overlap="3" data-matches='{{ ns.tl | tojson }}'></div>
       <div class="conflict-table-toggle">
         <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
@@ -175,7 +175,7 @@
         <span class="conflict-group-count">{{ group.matches | length }} wedstrijd{{ 'en' if group.matches | length != 1 else '' }}</span>
       </div>
       {% set ns = namespace(tl=[]) %}
-      {% for m in group.matches %}{% set ns.tl = ns.tl + [{'aanvangsuur': m.aanvangsuur, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg)}] %}{% endfor %}
+      {% for m in group.matches %}{% set ns.tl = ns.tl + [{'aanvangsuur': m.aanvangsuur, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg}] %}{% endfor %}
       <div class="conflict-timeline" data-min-overlap="3" data-matches='{{ ns.tl | tojson }}'></div>
       <div class="conflict-table-toggle">
         <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
@@ -267,7 +267,7 @@
         <span class="conflict-group-count">{{ group | length }} team{{ 'overlap' if group | length == 2 else 's overlappen' }}</span>
       </div>
       {% set ns = namespace(tl=[]) %}
-      {% for m in group %}{% set ns.tl = ns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
+      {% for m in group %}{% set ns.tl = ns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg, 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
       <div class="conflict-timeline" data-matches='{{ ns.tl | tojson }}'></div>
       <div class="conflict-table-toggle">
         <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
@@ -336,7 +336,7 @@
       {% set datum = group[0].datum %}
       <div class="conflict-date-sub">{{ datum }}</div>
       {% set pns = namespace(tl=[]) %}
-      {% for m in group %}{% set pns.tl = pns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'rol': (m.involvement or ''), 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
+      {% for m in group %}{% set pns.tl = pns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'rol': (m.involvement or ''), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg, 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
       <div class="conflict-timeline" data-matches='{{ pns.tl | tojson }}'></div>
       <div class="conflict-table-toggle">
         <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
@@ -648,6 +648,9 @@
     return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') +
       (day ? ' (' + (day > 0 ? '+' : '') + day + 'd)' : '');
   }
+  function normTeam(name) {
+    return String(name || '').replace(/\(\+\)/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
   function dateDay(value) {
     var p = (value || '').split('/');
     return p.length === 3 ? Date.UTC(Number(p[2]), Number(p[1]) - 1, Number(p[0])) / 86400000 : 0;
@@ -706,7 +709,17 @@
     }
     var ploeg = (m.ploeg || m.thuisploeg || '');
     var rolSuffix = m.rol ? ' \u00b7 ' + m.rol : ''
+    /* Opponent: the side that is not the Belvoc team (Belvoc-vs-Belvoc counts as home) */
+    var isAway = !!m.bezoekersploeg && normTeam(ploeg) === normTeam(m.bezoekersploeg) &&
+      normTeam(ploeg) !== normTeam(m.thuisploeg);
+    var opponent = (isAway ? m.thuisploeg : m.bezoekersploeg) || '';
+    segs.forEach(function (seg) {
+      if (seg.type === 'game' && opponent) {
+        seg.label += ' ' + (isAway ? '@ ' : 'vs ') + opponent;
+      }
+    });
     return {
+      opponent:   opponent ? (isAway ? '@ ' : 'vs ') + opponent : '',
       segs:       segs,
       aanvang:    aanvang,
       isPromo:    isPromo,
@@ -821,8 +834,13 @@
         /* Label inside segment */
         if (sw > 46) {
           var shortName = { setup: 'Setup', warmup: 'Warm-up', reserve: 'Reserve', game: 'Wedstrijd', travel: 'Reistijd' }[seg.type] || seg.type;
+          if (seg.type === 'game' && row.opponent && sw > 70) {
+            /* ~5.8px per character at 10px bold; keep a small margin on each side */
+            var maxChars = Math.max(4, Math.floor((sw - 8) / 5.8));
+            shortName = row.opponent.length > maxChars ? row.opponent.slice(0, maxChars - 1) + '\u2026' : row.opponent;
+          }
           var timeRange = toHHMM(seg.start) + '\u2013' + toHHMM(seg.end);
-          els.push('<text x="' + (sx + sw / 2) + '" y="' + (ry + barY + barH / 2 - 3) + '" text-anchor="middle" fill="' + tc + '" font-size="10" font-weight="600" pointer-events="none">' + shortName + '</text>');
+          els.push('<text x="' + (sx + sw / 2) + '" y="' + (ry + barY + barH / 2 - 3) + '" text-anchor="middle" fill="' + tc + '" font-size="10" font-weight="600" pointer-events="none">' + esc(shortName) + '</text>');
           if (sw > 72) {
             els.push('<text x="' + (sx + sw / 2) + '" y="' + (ry + barY + barH / 2 + 9) + '" text-anchor="middle" fill="' + tc + '" font-size="9" opacity=".8" pointer-events="none">' + timeRange + '</text>');
           }

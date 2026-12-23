@@ -162,6 +162,7 @@ def test_team_route_shows_travel_and_missing_estimate_without_conflicts(client_d
     assert "30 min (standaard)" in page
     assert "15 min" in page
     assert '"travel_minutes": 30' in page
+    assert '"bezoekersploeg": "VC Belvoc BELSELE A"' in page and '"thuisploeg": "Other"' in page
     page = client.get("/conflicts/teamoverlap?season_id=1").get_data(as_text=True)
     assert "reistijd onbekend" in page
     assert "Geen teamoverlap gevonden" in page
@@ -169,3 +170,4 @@ def test_team_route_shows_travel_and_missing_estimate_without_conflicts(client_d
     assert "Test Coach" in person
     assert "30 min (standaard)" in person
     assert "15 min" in person
+    assert '"thuisploeg": "Other"' in person
