@@ -86,6 +86,12 @@ def test_unknown_team_still_participates_in_team_overlap():
     assert group[0][0]["overlap_duration"].startswith("15 min")
 
 
+def test_weekday_abbreviations():
+    assert [tracker.weekday_nl_filter(f"{d:02d}/01/2030") for d in range(7, 14)] == [
+        "MA", "DI", "WO", "DO", "VR", "ZA", "ZO"]
+    assert tracker.weekday_nl_filter("") == tracker.weekday_nl_filter(None) == ""
+
+
 def test_team_schedule_lists_only_the_selected_teams_matches_per_day():
     later = match("01/01/2030 18:00", "A")
     earlier = match("01/01/2030 10:00", "A", True)
@@ -181,6 +187,7 @@ def test_team_route_shows_travel_and_missing_estimate_without_conflicts(client_d
     assert "Selecteer 1 team" in page
     single = client.get("/conflicts/teamoverlap?season_id=1&compare_teams=A").get_data(as_text=True)
     assert "Alle toekomstige wedstrijden van A" in single
+    assert "DI 01/01/2030" in single
     assert "1 wedstrijd" in single
     assert "Overlap</th>" not in single
     assert "VC Belvoc BELSELE B" not in single

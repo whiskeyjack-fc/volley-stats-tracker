@@ -11,7 +11,7 @@
     <div class="card conflict-card">
       <div class="conflict-date-header">
         <span class="conflict-date-icon">{{ icon }}</span>
-        {{ rows[0].datum }}
+        {{ rows[0].datum | weekday_nl }} {{ rows[0].datum }}
         <span class="conflict-group-count">{{ count_text }}</span>
       </div>
       {% set ns = namespace(tl=[]) %}
@@ -167,7 +167,7 @@
     <div class="card conflict-card">
       <div class="conflict-date-header">
         <span class="conflict-date-icon">📅</span>
-        {{ group.matches[0].datum }}
+        {{ group.matches[0].datum | weekday_nl }} {{ group.matches[0].datum }}
         <span class="conflict-group-count">{{ group.matches | length }} wedstrijd{{ 'en' if group.matches | length != 1 else '' }}</span>
       </div>
       {% set ns = namespace(tl=[]) %}
@@ -223,7 +223,7 @@
     <div class="card conflict-card conflict-card-warning">
       <div class="conflict-date-header">
         <span class="conflict-date-icon">⚠️</span>
-        {{ group.matches[0].datum }}
+        {{ group.matches[0].datum | weekday_nl }} {{ group.matches[0].datum }}
         <span class="conflict-group-count">{{ group.matches | length }} wedstrijd{{ 'en' if group.matches | length != 1 else '' }}</span>
       </div>
       {% set ns = namespace(tl=[]) %}
@@ -350,7 +350,7 @@
       </div>
       {% for group in groups %}
       {% set datum = group[0].datum %}
-      <div class="conflict-date-sub">{{ datum }}</div>
+      <div class="conflict-date-sub">{{ datum | weekday_nl }} {{ datum }}</div>
       {% set pns = namespace(tl=[]) %}
       {% for m in group %}{% set pns.tl = pns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'rol': (m.involvement or ''), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg, 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
       <div class="conflict-timeline" data-matches='{{ pns.tl | tojson }}'></div>

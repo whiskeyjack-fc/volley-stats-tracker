@@ -37,6 +37,14 @@ def from_json_filter(value):
     except (ValueError, TypeError):
         return []
 
+@app.template_filter("weekday_nl")
+def weekday_nl_filter(value):
+    """Two-letter Dutch weekday abbreviation for a dd/mm/YYYY date string ('' if unparsable)."""
+    try:
+        return ("MA", "DI", "WO", "DO", "VR", "ZA", "ZO")[datetime.strptime(value, "%d/%m/%Y").weekday()]
+    except (TypeError, ValueError):
+        return ''
+
 @app.template_filter("fmt_date")
 def fmt_date_filter(value):
     if not value:
