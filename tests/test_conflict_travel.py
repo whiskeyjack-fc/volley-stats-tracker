@@ -37,6 +37,9 @@ def test_classification_existing_cache_and_estimates():
             tracker._with_travel(unknown, estimates)["travel_minutes"]) == ("uncertain", 30)
     both = {**away, "thuisploeg": "VC Belvoc BELSELE B"}
     assert tracker._with_travel(both, estimates)["travel_status"] == "uncertain"
+    internal = {**home, "bezoekersploeg": "VC Belvoc BELSELE B"}
+    result = tracker._with_travel(internal, estimates)
+    assert (result["travel_status"], result["travel_minutes"]) == ("home", 0)
     assert "travel_minutes" not in away
 
 

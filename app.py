@@ -5761,7 +5761,9 @@ def _with_travel(match, estimates):
     home = 'vc belvoc belsele' in _normalize_ploeg(match.get('thuisploeg') or '')
     away = 'vc belvoc belsele' in _normalize_ploeg(match.get('bezoekersploeg') or '')
     key = _venue_key(match.get('sporthal'))
-    if home and not away:
+    # Matches in the home hall need no travel, including Belvoc-vs-Belvoc fixtures
+    # where both team names match.
+    if key == _venue_key(BELVOC_SPORTHAL) or (home and not away):
         status, minutes = 'home', 0
     elif away and not home:
         if key and key in estimates:
