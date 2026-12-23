@@ -86,6 +86,19 @@ def test_unknown_team_still_participates_in_team_overlap():
     assert group[0][0]["overlap_duration"].startswith("15 min")
 
 
+def test_team_schedule_lists_only_the_selected_teams_matches_per_day():
+    later = match("01/01/2030 18:00", "A")
+    earlier = match("01/01/2030 10:00", "A", True)
+    next_day = match("02/01/2030 10:00", "A")
+    other_team = match("01/01/2030 13:15", "B")
+    rows = [tracker._with_travel(m, {}) for m in (later, earlier, next_day, other_team)]
+    days = tracker._team_schedule_days(rows, "A")
+    assert [d["datum"] for d in days] == ["01/01/2030", "02/01/2030"]
+    assert [(r["reeks"], r["aanvangsuur"]) for r in days[0]["rows"]] == [("A", "10:00"), ("A", "18:00")]
+    assert len(days[1]["rows"]) == 1
+    assert tracker._team_schedule_days(rows, "Z") == []
+
+
 @pytest.fixture
 def client_db(monkeypatch):
     db = sqlite3.connect(":memory:")
@@ -165,7 +178,12 @@ def test_team_route_shows_travel_and_missing_estimate_without_conflicts(client_d
     assert '"bezoekersploeg": "VC Belvoc BELSELE A"' in page and '"thuisploeg": "Other"' in page
     page = client.get("/conflicts/teamoverlap?season_id=1").get_data(as_text=True)
     assert "reistijd onbekend" in page
-    assert "Geen teamoverlap gevonden" in page
+    assert "Selecteer 1 team" in page
+    single = client.get("/conflicts/teamoverlap?season_id=1&compare_teams=A").get_data(as_text=True)
+    assert "Alle toekomstige wedstrijden van A" in single
+    assert "1 wedstrijd" in single
+    assert "Overlap</th>" not in single
+    assert "VC Belvoc BELSELE B" not in single
     person = client.get("/conflicts/persons?season_id=1").get_data(as_text=True)
     assert "Test Coach" in person
     assert "30 min (standaard)" in person

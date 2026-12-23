@@ -5579,6 +5579,7 @@ def _render_conflicts(conflict_view):
     team_labels        = {}
     compare_teams      = []
     travel_warnings    = []
+    team_schedule      = []
     if not no_cache and selected_season_id:
         future = _filter_future_matches(all_matches)
         sporthal_groups    = _detect_sporthal_conflicts(future)
@@ -5625,6 +5626,8 @@ def _render_conflicts(conflict_view):
             team_overlaps = _detect_team_overlaps(overlap_matches)
         else:
             team_overlaps = []
+        if len(compare_teams) == 1:
+            team_schedule = _team_schedule_days(travel_matches, compare_teams[0])
 
         # federation_reeks uniquely identifies a set of matches, but a combined-age
         # competition can have 2+ club_teams rows sharing the same reeks (e.g. JU17A
@@ -5651,6 +5654,7 @@ def _render_conflicts(conflict_view):
         sporthal_conflicts=sporthal_conflicts,
         sporthal_warnings=sporthal_warnings,
         team_overlaps=team_overlaps,
+        team_schedule=team_schedule,
         available_teams=available_teams,
         team_labels=team_labels,
         compare_teams=compare_teams,
@@ -6045,6 +6049,23 @@ def _detect_sporthal_conflicts(matches):
 def _detect_team_overlaps(matches):
     return [group for group in _travel_overlap_groups(matches)
             if len({m.get('reeks') for m in group}) >= 2]
+
+
+def _team_schedule_days(matches, reeks):
+    """Return per-day cards listing every match of `reeks`, sorted by kickoff."""
+    days = {}
+    for m in matches:
+        if m.get('reeks') != reeks:
+            continue
+        try:
+            kickoff = datetime.strptime(f"{m['datum']} {m['aanvangsuur']}", "%d/%m/%Y %H:%M")
+        except (KeyError, TypeError, ValueError):
+            continue
+        days.setdefault(kickoff.date(), []).append((kickoff, {**m, 'overlap_duration': None}))
+    return [
+        {'datum': day.strftime("%d/%m/%Y"), 'rows': [row for _, row in sorted(rows, key=lambda r: r[0])]}
+        for day, rows in sorted(days.items())
+    ]
 
 
 def _travel_overlap_groups(matches):

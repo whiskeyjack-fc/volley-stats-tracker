@@ -39,7 +39,7 @@ A web-based Flask/SQLite application for volleyball clubs. Beyond live match tra
 ### Reports & Conflict Detection
 - **Duplicate shirt-number report** (`/reports/duplicate-numbers`) — flags teams where the same jersey number is assigned to 2+ different players, with CSV export
 - **Sporthal conflicts** (`/conflicts/sporthal`) — detects double-booked venues, downgrading warmup-only overlaps to warnings
-- **Team overlap** (`/conflicts/teamoverlap`) — overlapping schedules across selected teams, including estimated travel before and after away matches
+- **Team overlap** (`/conflicts/teamoverlap`) — overlapping schedules across selected teams, including estimated travel before and after away matches; selecting a single team lists all its future matches per day
 - **Person conflicts** (`/conflicts/persons`) — overlapping coach and player commitments, including estimated travel
 - **Travel estimates** (`/settings/travel-times`) — coordinators/admins maintain one-way times between the home hall and away venues; missing estimates use a flagged 30-minute default. This conservative model does not calculate direct travel between away venues.
 - Match schedules are sourced from a federation (Volleyadmin2) XML feed, refreshable on demand or via manual XML upload

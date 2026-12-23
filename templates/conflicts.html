@@ -7,6 +7,58 @@
   {% else %}{{ m.travel_minutes }} min{% endif %}
 {%- endmacro %}
 {% block title %}{% if conflict_view == 'sporthal' %}Sporthalconflicten{% elif conflict_view == 'teamoverlap' %}Teamoverlap{% else %}Persoonlijke conflicten{% endif %} — VolleyStats{% endblock %}
+{% macro team_card(rows, icon, count_text, schedule=false) -%}
+    <div class="card conflict-card">
+      <div class="conflict-date-header">
+        <span class="conflict-date-icon">{{ icon }}</span>
+        {{ rows[0].datum }}
+        <span class="conflict-group-count">{{ count_text }}</span>
+      </div>
+      {% set ns = namespace(tl=[]) %}
+      {% for m in rows %}{% set ns.tl = ns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg, 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
+      <div class="conflict-timeline" data-matches='{{ ns.tl | tojson }}'></div>
+      <div class="conflict-table-toggle">
+        <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
+      </div>
+      <div class="conflict-table-wrap" hidden>
+        <table class="table conflict-table">
+          <thead>
+            <tr>
+              <th>Reeks</th>
+              <th>Ploeg</th>
+              <th>Thuisploeg</th>
+              <th>Bezoekersploeg</th>
+              <th class="col-time">Aanvang</th>
+              <th class="col-time">Einde</th>
+              <th>Locatie</th>
+              <th>Reistijd per rit</th>
+              {% if not schedule %}<th class="col-overlap">Overlap</th>{% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for m in rows %}
+            {% set overlap_pct = m.overlap_duration.split('(')[1].split('%')[0] | int if m.overlap_duration and '(' in m.overlap_duration else 0 %}
+            <tr>
+              <td><span class="reeks-badge">{{ m.reeks }}</span></td>
+              <td>{{ m.ploeg }}</td>
+              <td>{{ m.thuisploeg }}</td>
+              <td>{{ m.bezoekersploeg }}</td>
+              <td class="col-time">{{ m.aanvangsuur }}</td>
+              <td class="col-time">{{ m.einde.split(' ')[1] if ' ' in m.einde else m.einde }}</td>
+              <td>{{ m.sporthal }}</td>
+              <td>{{ travel_label(m) }}</td>
+              {% if not schedule %}
+              <td class="col-overlap {% if overlap_pct >= 80 %}overlap-critical{% elif overlap_pct >= 50 %}overlap-high{% else %}overlap-low{% endif %}">
+                {{ m.overlap_duration or '—' }}
+              </td>
+              {% endif %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+{%- endmacro %}
 {% block content %}
 <h1>Wedstrijdconflicten</h1>
 
@@ -228,6 +280,7 @@
   </h2>
   <p style="font-size:0.85rem;color:var(--muted);margin:.25rem 0 .75rem">
     Dagen waarop 2 of meer geselecteerde Belvoc-teams gelijktijdig spelen. Nuttig voor transport- en logistieke planning.
+    Bij 1 geselecteerd team zie je al zijn wedstrijden; voeg een tweede team toe om de overlap te zien.
   </p>
 
   {% if available_teams %}
@@ -252,64 +305,27 @@
   </form>
   {% endif %}
 
-  {% if compare_teams | length < 2 %}
+  {% if compare_teams | length == 0 %}
   <p class="empty-state" style="margin:.5rem 0 1rem">
-    Selecteer minstens 2 teams en klik op <strong>Toepassen</strong> om de overlap te berekenen.
+    Selecteer 1 team om al zijn wedstrijden te zien, of minstens 2 teams om de overlap te berekenen, en klik op <strong>Toepassen</strong>.
   </p>
   {% endif %}
 
-  {% if team_overlaps %}
-    {% for group in team_overlaps %}
-    <div class="card conflict-card">
-      <div class="conflict-date-header">
-        <span class="conflict-date-icon">🏐</span>
-        {{ group[0].datum }}
-        <span class="conflict-group-count">{{ group | length }} team{{ 'overlap' if group | length == 2 else 's overlappen' }}</span>
-      </div>
-      {% set ns = namespace(tl=[]) %}
-      {% for m in group %}{% set ns.tl = ns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg, 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
-      <div class="conflict-timeline" data-matches='{{ ns.tl | tojson }}'></div>
-      <div class="conflict-table-toggle">
-        <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
-      </div>
-      <div class="conflict-table-wrap" hidden>
-        <table class="table conflict-table">
-          <thead>
-            <tr>
-              <th>Reeks</th>
-              <th>Ploeg</th>
-              <th>Thuisploeg</th>
-              <th>Bezoekersploeg</th>
-              <th class="col-time">Aanvang</th>
-              <th class="col-time">Einde</th>
-              <th>Locatie</th>
-              <th>Reistijd per rit</th>
-              <th class="col-overlap">Overlap</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for m in group %}
-            {% set overlap_pct = m.overlap_duration.split('(')[1].split('%')[0] | int if m.overlap_duration and '(' in m.overlap_duration else 0 %}
-            <tr>
-              <td><span class="reeks-badge">{{ m.reeks }}</span></td>
-              <td>{{ m.ploeg }}</td>
-              <td>{{ m.thuisploeg }}</td>
-              <td>{{ m.bezoekersploeg }}</td>
-              <td class="col-time">{{ m.aanvangsuur }}</td>
-              <td class="col-time">{{ m.einde.split(' ')[1] if ' ' in m.einde else m.einde }}</td>
-              <td>{{ m.sporthal }}</td>
-              <td>{{ travel_label(m) }}</td>
-              <td class="col-overlap {% if overlap_pct >= 80 %}overlap-critical{% elif overlap_pct >= 50 %}overlap-high{% else %}overlap-low{% endif %}">
-                {{ m.overlap_duration or '—' }}
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </div>
+  {% if compare_teams | length == 1 %}
+    <p style="font-size:0.85rem;color:var(--muted);margin:.25rem 0 .75rem">
+      Alle toekomstige wedstrijden van {{ team_labels.get(compare_teams[0], compare_teams[0]) }}.
+      Voeg een tweede team toe om de overlap te zien.
+    </p>
+    {% for day in team_schedule %}
+      {{ team_card(day.rows, '🏐', day.rows | length ~ ' wedstrijd' ~ ('en' if day.rows | length != 1 else ''), true) }}
+    {% else %}
+    <p class="empty-state">Geen toekomstige wedstrijden gevonden voor dit team.</p>
     {% endfor %}
-  {% else %}
+  {% elif team_overlaps %}
+    {% for group in team_overlaps %}
+      {{ team_card(group, '🏐', group | length ~ ' team' ~ ('overlap' if group | length == 2 else 's overlappen')) }}
+    {% endfor %}
+  {% elif compare_teams | length >= 2 %}
   <p class="empty-state">Geen teamoverlap gevonden.</p>
   {% endif %}
 </section>
