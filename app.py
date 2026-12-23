@@ -567,6 +567,11 @@ def migrate_db():
             fetched_at   TEXT NOT NULL,
             matches_json TEXT NOT NULL
         )""",
+        """CREATE TABLE IF NOT EXISTS venue_travel_times (
+            venue_key TEXT PRIMARY KEY,
+            venue_name TEXT NOT NULL,
+            minutes INTEGER NOT NULL CHECK(minutes BETWEEN 0 AND 1440)
+        )""",
         # Backfill kit_items.team_id with the season-aware current team for the
         # assigned profile (fixes stale team_id from the old non-season-aware lookup)
         """UPDATE kit_items SET team_id = (
@@ -5502,6 +5507,55 @@ def kit_import_confirm():
 _CONFLICT_VIEWS = ("sporthal", "teamoverlap", "persons")
 
 
+@app.route("/settings/travel-times", methods=["GET", "POST"])
+@login_required
+def travel_times_settings():
+    if not can_view_all():
+        return "Forbidden", 403
+    db = get_db()
+    if request.method == "POST":
+        venue = ' '.join(request.form.get("venue", "").split())
+        key = _venue_key(venue)
+        action = request.form.get("action", "")
+        if not key or len(venue) > 200 or action not in ("save", "delete"):
+            flash("Geef een geldige locatie en actie op.", "error")
+            return redirect(url_for("travel_times_settings"))
+        if action == "delete":
+            cur = db.execute("DELETE FROM venue_travel_times WHERE venue_key=?", (key,))
+            if cur.rowcount == 0:
+                abort(404)
+            message = "Reistijd verwijderd; de standaardwaarde wordt opnieuw gebruikt."
+        else:
+            raw_minutes = request.form.get("minutes", "").strip()
+            if (not raw_minutes.isascii() or not raw_minutes.isdigit()
+                    or len(raw_minutes) > 4 or int(raw_minutes) > 1440):
+                flash("Geef een reistijd tussen 0 en 1440 minuten op.", "error")
+                return redirect(url_for("travel_times_settings"))
+            db.execute(
+                "INSERT INTO venue_travel_times (venue_key, venue_name, minutes) VALUES (?, ?, ?) "
+                "ON CONFLICT(venue_key) DO UPDATE SET venue_name=excluded.venue_name, minutes=excluded.minutes",
+                (key, venue, int(raw_minutes))
+            )
+            message = "Reistijd opgeslagen."
+        db.commit()
+        flash(message, "success")
+        return redirect(url_for("travel_times_settings"))
+
+    saved = {r['venue_key']: dict(r) for r in db.execute(
+        "SELECT venue_key, venue_name, minutes FROM venue_travel_times"
+    ).fetchall()}
+    _, matches = _get_match_cache(db)
+    venues = {key: row['venue_name'] for key, row in saved.items()}
+    for m in matches or []:
+        venue = ' '.join((m.get('sporthal') or '').split())
+        if venue and _venue_key(venue) != _venue_key(BELVOC_SPORTHAL):
+            venues.setdefault(_venue_key(venue), venue)
+    rows = [{'venue': venue, 'minutes': saved[key]['minutes'] if key in saved else None}
+            for key, venue in sorted(venues.items(), key=lambda item: item[1].casefold())]
+    return render_template("travel_times_settings.html", venues=rows,
+                           fallback_minutes=TRAVEL_FALLBACK_MINUTES)
+
+
 def _render_conflicts(conflict_view):
     db = get_db()
     ucond, uparams = _uid_cond()
@@ -5524,6 +5578,7 @@ def _render_conflicts(conflict_view):
     available_teams    = []
     team_labels        = {}
     compare_teams      = []
+    travel_warnings    = []
     if not no_cache and selected_season_id:
         future = _filter_future_matches(all_matches)
         sporthal_groups    = _detect_sporthal_conflicts(future)
@@ -5550,6 +5605,13 @@ def _render_conflicts(conflict_view):
             season_all    = list(future)
             season_future = list(future)
 
+        estimates = _venue_travel_estimates(db)
+        travel_matches = [_with_travel(m, estimates) for m in season_future]
+        travel_warnings = sorted({
+            (m.get('sporthal') or 'Onbekende locatie', m['travel_status'])
+            for m in travel_matches if m['travel_status'] in ('fallback', 'uncertain')
+        })
+
         # Team identity for the picker/overlap check must be the federation_reeks code,
         # not the XML 'ploeg' string: several club teams (e.g. a shared "B" squad) can
         # play under the exact same 'ploeg' name across different age-category reeks,
@@ -5559,7 +5621,7 @@ def _render_conflicts(conflict_view):
         raw_compare = request.args.getlist('compare_teams')
         compare_teams = [t for t in raw_compare if t in available_teams]
         if len(compare_teams) >= 2:
-            overlap_matches = [m for m in season_future if m.get('reeks') in compare_teams]
+            overlap_matches = [m for m in travel_matches if m.get('reeks') in compare_teams]
             team_overlaps = _detect_team_overlaps(overlap_matches)
         else:
             team_overlaps = []
@@ -5579,7 +5641,9 @@ def _render_conflicts(conflict_view):
         }
 
         merged = _merge_matches_with_people(future, db, selected_season_id)
-        person_conflicts = _detect_person_conflicts(merged)
+        person_conflicts = _detect_person_conflicts(
+            [_with_travel(m, estimates) for m in merged]
+        )
 
     return render_template(
         "conflicts.html",
@@ -5591,6 +5655,8 @@ def _render_conflicts(conflict_view):
         team_labels=team_labels,
         compare_teams=compare_teams,
         person_conflicts=person_conflicts,
+        travel_warnings=travel_warnings,
+        travel_fallback_minutes=TRAVEL_FALLBACK_MINUTES,
         fetched_at=fetched_at,
         no_cache=no_cache,
         seasons=seasons,
@@ -5676,6 +5742,37 @@ def conflicts_upload_xml():
 
 BELVOC_STAMNUMMER = "O-2186"
 BELVOC_SPORTHAL   = "Belsele, Sporthal De Klavers"
+TRAVEL_FALLBACK_MINUTES = 30
+
+
+def _venue_key(name):
+    return ' '.join((name or '').split()).casefold()
+
+
+def _venue_travel_estimates(db):
+    return {row['venue_key']: row['minutes'] for row in db.execute(
+        "SELECT venue_key, minutes FROM venue_travel_times"
+    ).fetchall()}
+
+
+def _with_travel(match, estimates):
+    result = {key: value for key, value in match.items()
+              if key not in ('overlap_duration', '_s', '_e', '_segs')}
+    home = 'vc belvoc belsele' in _normalize_ploeg(match.get('thuisploeg') or '')
+    away = 'vc belvoc belsele' in _normalize_ploeg(match.get('bezoekersploeg') or '')
+    key = _venue_key(match.get('sporthal'))
+    if home and not away:
+        status, minutes = 'home', 0
+    elif away and not home:
+        if key and key in estimates:
+            status, minutes = 'estimated', estimates[key]
+        else:
+            status, minutes = 'fallback', TRAVEL_FALLBACK_MINUTES
+    else:
+        status, minutes = 'uncertain', TRAVEL_FALLBACK_MINUTES
+    result['travel_status'] = status
+    result['travel_minutes'] = minutes
+    return result
 
 
 def _normalize_ploeg(name):
@@ -5944,82 +6041,51 @@ def _detect_sporthal_conflicts(matches):
 
 
 def _detect_team_overlaps(matches):
-    """Return list of conflict groups where 2+ Belvoc teams have overlapping match windows.
+    return [group for group in _travel_overlap_groups(matches)
+            if len({m.get('reeks') for m in group}) >= 2]
 
-    Unlike sporthal conflicts (which require 3+ matches at the home hall), this considers
-    all venues and requires only 2 overlapping matches. Useful for transport / logistics planning.
-    Each group is a list of match dicts with 'overlap_duration' added.
-    """
-    belvoc = [m for m in matches if m.get('ploeg')]
 
-    for m in belvoc:
+def _travel_overlap_groups(matches):
+    windows = []
+    for match in matches:
         try:
-            m['_s'] = datetime.strptime(m['start'], "%d/%m/%Y %H:%M")
-            m['_e'] = datetime.strptime(m['einde'], "%d/%m/%Y %H:%M")
-        except Exception:
-            m['_s'] = None
-            m['_e'] = None
+            start = datetime.strptime(match['start'], "%d/%m/%Y %H:%M")
+            end = datetime.strptime(match['einde'], "%d/%m/%Y %H:%M")
+        except (KeyError, TypeError, ValueError) as exc:
+            print(f"_travel_overlap_groups: ongeldige wedstrijdtijd: {exc}", file=sys.stderr)
+            continue
+        if end <= start:
+            print("_travel_overlap_groups: eindtijd ligt niet na de starttijd", file=sys.stderr)
+            continue
+        travel = timedelta(minutes=match['travel_minutes'])
+        windows.append(({**match}, start - travel, end + travel))
+    windows.sort(key=lambda item: (item[1], item[0].get('reeks', ''),
+                                   item[0].get('bezoekersploeg', '')))
 
-    belvoc = [m for m in belvoc if m['_s'] and m['_e']]
-
-    per_day = {}
-    for m in belvoc:
-        per_day.setdefault(m['_s'].date(), []).append(m)
+    components = []
+    current = []
+    latest_end = None
+    for window in windows:
+        if current and window[1] >= latest_end:
+            if len(current) > 1:
+                components.append(current)
+            current = []
+        current.append(window)
+        latest_end = max(latest_end, window[2]) if len(current) > 1 else window[2]
+    if len(current) > 1:
+        components.append(current)
 
     groups = []
-    for _, day_ms in per_day.items():
-        day_ms = sorted(day_ms, key=lambda x: (x['_s'], x.get('reeks', ''), x.get('bezoekersploeg', '')))
-        n = len(day_ms)
-        if n < 2:
-            continue
-        adj = [set() for _ in range(n)]
-        for i in range(n):
-            for j in range(i + 1, n):
-                a, b = day_ms[i], day_ms[j]
-                if a['_s'] < b['_e'] and a['_e'] > b['_s']:
-                    adj[i].add(j)
-                    adj[j].add(i)
-        visited = [False] * n
-        for i in range(n):
-            if visited[i]:
-                continue
-            stack, comp = [i], []
-            visited[i] = True
-            while stack:
-                cur = stack.pop()
-                comp.append(cur)
-                for nb in adj[cur]:
-                    if not visited[nb]:
-                        visited[nb] = True
-                        stack.append(nb)
-            if len(comp) < 2:
-                continue
-            # Require matches from at least 2 different teams. 'reeks' (not 'ploeg') is the
-            # reliable per-team identity here: multiple club teams can share the same XML
-            # 'ploeg' string (e.g. a shared "B" squad name across several age categories).
-            if len(set(day_ms[idx].get('reeks') for idx in comp)) < 2:
-                continue
-            group = sorted([day_ms[idx] for idx in comp],
-                           key=lambda x: (x['_s'], x.get('reeks', ''), x.get('bezoekersploeg', '')))
-            for m in group:
-                best, best_min = None, -1
-                for other in group:
-                    if other is m:
-                        continue
-                    od = _overlap_duration(other['_s'], other['_e'], m['_s'], m['_e'])
-                    if od:
-                        mins = int(od.split(' ', 1)[0])
-                        if mins > best_min:
-                            best_min, best = mins, od
-                m['overlap_duration'] = best
-            groups.append(group)
-
-    groups.sort(key=lambda g: g[0]['_s'])
-
-    for m in belvoc:
-        m.pop('_s', None)
-        m.pop('_e', None)
-
+    for component in components:
+        group = []
+        for row, start, end in component:
+            overlaps = [(min(end, other_end) - max(start, other_start), other_start, other_end)
+                        for other, other_start, other_end in component
+                        if other is not row and start < other_end and end > other_start]
+            _, other_start, other_end = max(overlaps, key=lambda item: item[0])
+            row['overlap_duration'] = _overlap_duration(other_start, other_end, start, end)
+            group.append(row)
+        groups.append(group)
     return groups
 
 
@@ -6115,49 +6181,18 @@ def _detect_person_conflicts(merged_rows):
     """
     person_games = {}
     for row in merged_rows:
-        if not row.get('profile_id'):
-            continue
-        pid = row['profile_id']
-        try:
-            s = datetime.strptime(row['start'], "%d/%m/%Y %H:%M")
-            e = datetime.strptime(row['einde'], "%d/%m/%Y %H:%M")
-        except Exception:
-            continue
-        person_games.setdefault(pid, []).append({**row, '_s': s, '_e': e})
+        if row.get('profile_id'):
+            person_games.setdefault(row['profile_id'], []).append(row)
 
     result = {}
     for pid, games in person_games.items():
-        games.sort(key=lambda x: (x['_s'], x.get('reeks', ''), x.get('bezoekersploeg', '')))
-        n = len(games)
-        conflict_groups = []
-        for i in range(n):
-            group = [games[i]]
-            for j in range(n):
-                if i == j:
-                    continue
-                gi, gj = games[i], games[j]
-                if gi['_s'].date() != gj['_s'].date():
-                    continue
-                if gj['_s'] < group[-1]['_e'] and gj['_e'] > group[-1]['_s']:
-                    od = _overlap_duration(gi['_s'], gi['_e'], gj['_s'], gj['_e'])
-                    games[j]['overlap_duration'] = od
-                    group.append(games[j])
-            if len(group) > 1:
-                group = sorted(group, key=lambda x: (x['_s'], x.get('reeks', ''), x.get('bezoekersploeg', '')))
-                if group not in conflict_groups:
-                    conflict_groups.append(group)
-        if conflict_groups:
-            person_name = games[0].get('person_name') or str(pid)
-            result[person_name] = conflict_groups
-
-    # Strip internal datetime fields before returning
-    for groups in result.values():
-        for group in groups:
-            for row in group:
-                row.pop('_s', None)
-                row.pop('_e', None)
-                row.pop('_team_id', None)
-
+        groups = _travel_overlap_groups(games)
+        if groups:
+            for group in groups:
+                for row in group:
+                    row.pop('_team_id', None)
+            name = games[0].get('person_name') or str(pid)
+            result[name] = groups
     return result
 
 

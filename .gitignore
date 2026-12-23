@@ -6,3 +6,4 @@ __pycache__/
 .env
 .pytest_cache/
 VolleyStats-Bug-Fix_Plan.md
+docs/

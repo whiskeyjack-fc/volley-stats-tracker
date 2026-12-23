@@ -29,6 +29,7 @@
   /* stat-category accent colors */
   --serve-accent:    #93c5fd;
   --attack-accent:   #fdba74;
+  --travel-accent:   var(--attack-accent);
   --receive-accent:  #6ee7b7;
   --block-accent:    #c4b5fd;
   --freeball-accent: #67e8f9;
@@ -234,6 +235,40 @@ label { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.85rem;
 .field-row { display: flex; gap: 1rem; flex-wrap: wrap; }
 .field-row label { flex: 1; min-width: 160px; }
 .form-actions { margin-top: 1.5rem; display: flex; justify-content: flex-end; }
+
+.travel-settings-row {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: .75rem;
+  padding: .75rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.travel-settings-name { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.travel-settings-minutes {
+  width: 6rem;
+  padding: .5rem;
+  color: var(--text);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.travel-settings-message {
+  margin-bottom: 1rem;
+  padding: .75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.travel-settings-message-error { border-color: var(--red); }
+.travel-settings-message-success { border-color: var(--green); }
+.travel-warning {
+  margin-top: .75rem;
+  padding: .75rem 1rem;
+  border: 1px solid var(--yellow);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.travel-warning ul { margin: .5rem 0 0 1.25rem; }
 
 /* ── Tracking page ──────────────────────────────────────────── */
 .track-header {

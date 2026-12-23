@@ -1,5 +1,11 @@
 {% extends "base.html" %}
 {% from "_macros.html" import filter_select %}
+{% macro travel_label(m) -%}
+  {% if m.travel_status == 'home' %}Thuis
+  {% elif m.travel_status == 'uncertain' %}{{ m.travel_minutes }} min (ploeg onbekend, standaard)
+  {% elif m.travel_status == 'fallback' %}{{ m.travel_minutes }} min (standaard)
+  {% else %}{{ m.travel_minutes }} min{% endif %}
+{%- endmacro %}
 {% block title %}{% if conflict_view == 'sporthal' %}Sporthalconflicten{% elif conflict_view == 'teamoverlap' %}Teamoverlap{% else %}Persoonlijke conflicten{% endif %} — VolleyStats{% endblock %}
 {% block content %}
 <h1>Wedstrijdconflicten</h1>
@@ -73,6 +79,26 @@
   <a href="{{ url_for('conflicts_teamoverlap', season_id=selected_season_id) }}" class="conflict-jump-link {% if conflict_view == 'teamoverlap' %}conflict-jump-active{% endif %}">Teamoverlap <span class="count-badge {% if team_overlaps %}badge-red{% else %}badge-green{% endif %}">{{ team_overlaps | length }}</span></a>
   <a href="{{ url_for('conflicts_persons', season_id=selected_season_id) }}" class="conflict-jump-link {% if conflict_view == 'persons' %}conflict-jump-active{% endif %}">Persoonlijke conflicten <span class="count-badge {% if person_conflicts %}badge-red{% else %}badge-green{% endif %}">{{ person_conflicts | length }}</span></a>
 </nav>
+
+{% if conflict_view in ('teamoverlap', 'persons') %}
+<div class="card">
+  Reistijd wordt vóór en na uitwedstrijden gerekend vanaf de thuishal. Dit is een schatting:
+  rechtstreeks reizen tussen twee uitlocaties kan korter zijn.
+  {% if can_view_all() %}<a href="{{ url_for('travel_times_settings') }}">Reistijden beheren</a>{% endif %}
+  {% if travel_warnings %}
+  <div class="travel-warning" role="status">
+  <p><strong>Let op:</strong> voor onderstaande wedstrijden wordt {{ travel_fallback_minutes }} minuten per rit gebruikt
+    omdat de reistijd of thuis-/uitploeg onbekend is:</p>
+  <p>Wedstrijden met een onbekende ploeg kunnen mogelijk niet aan personen worden gekoppeld.</p>
+  <ul>
+    {% for venue, status in travel_warnings %}
+    <li>{{ venue }} — {{ 'ploeg onbekend' if status == 'uncertain' else 'reistijd onbekend' }}</li>
+    {% endfor %}
+  </ul>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
 
 {# ── Sporthal conflicts ── #}
 {% if conflict_view == 'sporthal' %}
@@ -241,7 +267,7 @@
         <span class="conflict-group-count">{{ group | length }} team{{ 'overlap' if group | length == 2 else 's overlappen' }}</span>
       </div>
       {% set ns = namespace(tl=[]) %}
-      {% for m in group %}{% set ns.tl = ns.tl + [{'aanvangsuur': m.aanvangsuur, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg)}] %}{% endfor %}
+      {% for m in group %}{% set ns.tl = ns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
       <div class="conflict-timeline" data-matches='{{ ns.tl | tojson }}'></div>
       <div class="conflict-table-toggle">
         <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
@@ -257,6 +283,7 @@
               <th class="col-time">Aanvang</th>
               <th class="col-time">Einde</th>
               <th>Locatie</th>
+              <th>Reistijd per rit</th>
               <th class="col-overlap">Overlap</th>
             </tr>
           </thead>
@@ -271,6 +298,7 @@
               <td class="col-time">{{ m.aanvangsuur }}</td>
               <td class="col-time">{{ m.einde.split(' ')[1] if ' ' in m.einde else m.einde }}</td>
               <td>{{ m.sporthal }}</td>
+              <td>{{ travel_label(m) }}</td>
               <td class="col-overlap {% if overlap_pct >= 80 %}overlap-critical{% elif overlap_pct >= 50 %}overlap-high{% else %}overlap-low{% endif %}">
                 {{ m.overlap_duration or '—' }}
               </td>
@@ -308,7 +336,7 @@
       {% set datum = group[0].datum %}
       <div class="conflict-date-sub">{{ datum }}</div>
       {% set pns = namespace(tl=[]) %}
-      {% for m in group %}{% set pns.tl = pns.tl + [{'aanvangsuur': m.aanvangsuur, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'rol': (m.involvement or '')}] %}{% endfor %}
+      {% for m in group %}{% set pns.tl = pns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'rol': (m.involvement or ''), 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
       <div class="conflict-timeline" data-matches='{{ pns.tl | tojson }}'></div>
       <div class="conflict-table-toggle">
         <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
@@ -323,6 +351,7 @@
               <th>Bezoekersploeg</th>
               <th class="col-time">Aanvang</th>
               <th>Sporthal</th>
+              <th>Reistijd per rit</th>
               <th class="col-overlap">Overlap</th>
             </tr>
           </thead>
@@ -344,6 +373,7 @@
               <td>{{ m.bezoekersploeg }}</td>
               <td class="col-time">{{ m.aanvangsuur }}</td>
               <td>{{ m.sporthal }}</td>
+              <td>{{ travel_label(m) }}</td>
               <td class="col-overlap {% if overlap_pct >= 80 %}overlap-critical{% elif overlap_pct >= 50 %}overlap-high{% else %}overlap-low{% endif %}">
                 {{ m.overlap_duration or '—' }}
               </td>
@@ -420,7 +450,7 @@
 .conflict-card {
   margin-bottom: 1rem;
   padding: 0;
-  overflow: hidden;
+  overflow-x: auto;
 }
 .conflict-card-warning {
   border-left: 3px solid var(--yellow);
@@ -596,6 +626,7 @@
     setup:       'rgba(100,112,148,0.55)',  /* gray  — warm-up / hall setup  */
     reserve:     '#f5c842',                 /* yellow — reserve game         */
     game:        '#4f8ef7',                 /* blue  — main match            */
+    travel:      'var(--travel-accent)',
     overlap:     'rgba(232,81,74,0.18)',    /* red fill for overlap region   */
     overlapEdge: 'rgba(232,81,74,0.75)',    /* red border of overlap         */
     text:        '#e4e7f0',
@@ -611,8 +642,19 @@
     return parseInt(p[0], 10) * 60 + parseInt(p[1] || 0, 10);
   }
   function toHHMM(mins) {
-    var h = Math.floor(mins / 60), m = mins % 60;
-    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+    var day = Math.floor(mins / 1440);
+    var time = ((mins % 1440) + 1440) % 1440;
+    var h = Math.floor(time / 60), m = time % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') +
+      (day ? ' (' + (day > 0 ? '+' : '') + day + 'd)' : '');
+  }
+  function dateDay(value) {
+    var p = (value || '').split('/');
+    return p.length === 3 ? Date.UTC(Number(p[2]), Number(p[1]) - 1, Number(p[0])) / 86400000 : 0;
+  }
+  function dateTimeMins(value, anchorDay) {
+    var parts = value.split(' ');
+    return (dateDay(parts[0]) - anchorDay) * 1440 + minsOf(parts[1]);
   }
   function esc(s) {
     return String(s)
@@ -634,9 +676,12 @@
    *   aanvang-60  → aanvang     : warm-up + court setup       (60 min)
    *   aanvang     → aanvang+120 : game, ≥4 sets (5th if 2-2)(120 min)
    */
-  function buildRow(m) {
-    var isPromo = /^(OHP|ODP|OBP)/i.test(m.reeks || '');
-    var aanvang = minsOf(m.aanvangsuur);
+  function buildRow(m, anchorDay) {
+    var aanvang = minsOf(m.aanvangsuur) + (m.datum ? (dateDay(m.datum) - anchorDay) * 1440 : 0);
+    var blockStart = m.start ? dateTimeMins(m.start, anchorDay) : null;
+    var blockEnd = m.einde ? dateTimeMins(m.einde, anchorDay) : null;
+    var isPromo = /^(OHP|ODP|OBP)/i.test(m.reeks || '') &&
+      (blockStart === null || aanvang - blockStart >= 150);
     var segs = isPromo
       ? [
           { type: 'warmup',  start: aanvang - 150, end: aanvang - 90,  label: 'Warming-up (60 min)' },
@@ -648,6 +693,17 @@
           { type: 'warmup',  start: aanvang - 60,  end: aanvang,       label: 'Warming-up (60 min)' },
           { type: 'game',    start: aanvang,        end: aanvang + 120, label: 'Wedstrijd (~2u, min. 4 sets)' },
         ];
+    if (blockStart !== null) segs[0].start = blockStart;
+    if (blockEnd !== null) segs[segs.length - 1].end = blockEnd;
+    var travel = m.travel_minutes || 0;
+    if (travel > 0) {
+      var source = m.travel_status === 'estimated' ? '' : ' (standaard)';
+      segs.unshift({ type: 'travel', start: segs[0].start - travel, end: segs[0].start,
+                     label: 'Heenreis: ' + travel + ' min' + source });
+      var lastEnd = segs[segs.length - 1].end;
+      segs.push({ type: 'travel', start: lastEnd, end: lastEnd + travel,
+                  label: 'Terugreis: ' + travel + ' min' + source });
+    }
     var ploeg = (m.ploeg || m.thuisploeg || '');
     var rolSuffix = m.rol ? ' \u00b7 ' + m.rol : ''
     return {
@@ -687,14 +743,16 @@
   function segFill(type) {
     if (type === 'warmup') return C.setup;
     if (type === 'reserve') return C.reserve;
+    if (type === 'travel') return C.travel;
     return C.game;
   }
-  function segTextColor(type) { return type === 'reserve' ? C.textDark : C.text; }
+  function segTextColor(type) { return type === 'reserve' || type === 'travel' ? C.textDark : C.text; }
 
   /* ── SVG renderer ─────────────────────────────────────────────────────── */
   function render(container, matches, minOverlap) {
-    var rows = matches.map(buildRow);
-    if (!rows.length) return;
+    if (!matches.length) return;
+    var anchorDay = matches[0].datum ? dateDay(matches[0].datum) : 0;
+    var rows = matches.map(function (m) { return buildRow(m, anchorDay); });
 
     /* Time-axis range */
     var allMins = rows.reduce(function (a, r) { return a.concat([r.totalStart, r.totalEnd]); }, []);
@@ -704,7 +762,7 @@
 
     /* Layout */
     var labelW = 172, padR = 16, rowH = 42, barH = 26, barY = (rowH - barH) / 2;
-    var axisH = 28, legendH = 32;
+    var axisH = 28, legendH = 52;
     var svgW   = Math.max(container.offsetWidth || 680, 480);
     var chartW = svgW - labelW - padR;
     var nRows  = rows.length;
@@ -762,7 +820,7 @@
 
         /* Label inside segment */
         if (sw > 46) {
-          var shortName = { setup: 'Setup', warmup: 'Warm-up', reserve: 'Reserve', game: 'Wedstrijd' }[seg.type] || seg.type;
+          var shortName = { setup: 'Setup', warmup: 'Warm-up', reserve: 'Reserve', game: 'Wedstrijd', travel: 'Reistijd' }[seg.type] || seg.type;
           var timeRange = toHHMM(seg.start) + '\u2013' + toHHMM(seg.end);
           els.push('<text x="' + (sx + sw / 2) + '" y="' + (ry + barY + barH / 2 - 3) + '" text-anchor="middle" fill="' + tc + '" font-size="10" font-weight="600" pointer-events="none">' + shortName + '</text>');
           if (sw > 72) {
@@ -787,12 +845,20 @@
       { fill: C.game,    stroke: null,          text: 'Hoofdwedstrijd' },
       { fill: C.overlap, stroke: C.overlapEdge, text: 'Overlaptijd' },
     ];
-    var lxLegend = labelW;
+    if (rows.some(function (row) { return row.segs.some(function (seg) { return seg.type === 'travel'; }); })) {
+      legendItems.push({ fill: C.travel, stroke: null, text: 'Reistijd' });
+    }
+    var lxLegend = 0;
     legendItems.forEach(function (item) {
+      var itemWidth = item.text.length * 6.5 + 28;
+      if (lxLegend && lxLegend + itemWidth > svgW) {
+        lxLegend = 0;
+        legendY += 18;
+      }
       var strokeAttr = item.stroke ? ' stroke="' + item.stroke + '" stroke-width="1"' : '';
       els.push('<rect x="' + lxLegend + '" y="' + legendY + '" width="13" height="13" fill="' + item.fill + '"' + strokeAttr + ' rx="2"/>');
       els.push('<text x="' + (lxLegend + 17) + '" y="' + (legendY + 10) + '" fill="' + C.muted + '" font-size="10">' + esc(item.text) + '</text>');
-      lxLegend += item.text.length * 6.5 + 28;
+      lxLegend += itemWidth;
     });
 
     container.innerHTML =

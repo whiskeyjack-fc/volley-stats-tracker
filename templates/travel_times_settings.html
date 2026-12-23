@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Reistijden — VolleyStats{% endblock %}
+{% block content %}
+<h1>Reistijden</h1>
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}
+  <div class="travel-settings-message travel-settings-message-{{ category }}" role="status">{{ message }}</div>
+  {% endfor %}
+{% endwith %}
+<div class="card">
+  <p>Geef de geschatte reistijd in minuten voor één rit tussen de thuishal en de locatie.
+    Zonder ingevulde reistijd wordt {{ fallback_minutes }} minuten gebruikt.</p>
+  <form method="post" class="travel-settings-row">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="travel-settings-name">Nieuwe locatie
+      <input type="text" name="venue" maxlength="200" required>
+    </label>
+    <label>Minuten
+      <input class="travel-settings-minutes" type="number" name="minutes" min="0" max="1440" step="1" required>
+    </label>
+    <button class="btn btn-sm btn-primary" type="submit" name="action" value="save">Opslaan</button>
+  </form>
+</div>
+<div class="card">
+  <h2>Locaties</h2>
+  {% for venue in venues %}
+  <form method="post" class="travel-settings-row">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="venue" value="{{ venue.venue }}">
+    <span class="travel-settings-name">{{ venue.venue }}</span>
+    <label>Minuten
+      <input class="travel-settings-minutes" type="number" name="minutes" min="0" max="1440" step="1"
+             value="{{ venue.minutes if venue.minutes is not none else '' }}" required>
+    </label>
+    <button class="btn btn-sm btn-primary" type="submit" name="action" value="save">Opslaan</button>
+    {% if venue.minutes is not none %}
+    <button class="btn btn-sm btn-outline" type="submit" name="action" value="delete" formnovalidate>Verwijderen</button>
+    {% else %}
+    <span>Standaard: {{ fallback_minutes }} min</span>
+    {% endif %}
+  </form>
+  {% else %}
+  <p>Geen locaties beschikbaar. Vernieuw de wedstrijddata of voeg een locatie toe.</p>
+  {% endfor %}
+</div>
+{% endblock %}
