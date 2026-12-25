@@ -298,6 +298,16 @@ def test_roster_team_overlap_and_optional_player_persons(client_db):
     """)
     teams = client.get("/conflicts/teamoverlap?season_id=1").get_data(as_text=True)
     assert "1 gedeelde speler" in teams and "Shared Player" in teams
+    assert '<select name="team"' not in teams and 'class="ms-select"' in teams
+    assert '<option value="1" selected>2030</option>' in teams
+    by_team = client.get("/conflicts/teamoverlap?season_id=1&team=B").get_data(as_text=True)
+    assert "1 gedeelde speler" in by_team and "Alle teams tonen" in by_team
+    assert re.search(r'name="team" value="B"\s+checked', by_team)
+    assert not re.search(r'name="team" value="A"\s+checked', by_team)
+    both = client.get("/conflicts/teamoverlap?season_id=1&team=A&team=B").get_data(as_text=True)
+    assert "Alle teams tonen" not in both and "1 gedeelde speler" in both
+    unknown = client.get("/conflicts/teamoverlap?season_id=1&team=ZZZ").get_data(as_text=True)
+    assert "1 gedeelde speler" in unknown and "Alle teams tonen" not in unknown
     team_key = re.search(r'name="conflict_key" value="(team\|[^"]+)"', teams).group(1)
 
     persons = client.get("/conflicts/persons?season_id=1").get_data(as_text=True)

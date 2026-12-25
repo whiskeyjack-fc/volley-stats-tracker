@@ -5702,6 +5702,7 @@ def _compute_conflicts(db, requested_season_id, raw_compare, include_players=Fal
         "fetched_at": fetched_at,
         "no_cache": no_cache,
         "cache_outdated": cache_outdated,
+        "seasons": seasons,
         "selected_season_id": selected_season_id,
         "schedule": schedule,
     }
@@ -5716,6 +5717,8 @@ def _conflict_view_args(ctx):
         args["include_players"] = "1"
     if ctx["compare_teams"]:
         args["compare_teams"] = ctx["compare_teams"]
+    if ctx.get("team_filter"):
+        args["team"] = ctx["team_filter"]
     return args
 
 
@@ -5746,6 +5749,17 @@ def _render_conflicts(conflict_view):
         "persons": sum(1 for groups in ctx["person_conflicts"].values()
                        if any(c["is_open"] for c in groups)),
     }
+    # Teams that take part in at least one shared-player overlap. ?team= values outside that
+    # list are ignored; selecting every team is the same as no filter.
+    team_options = sorted({m['reeks'] for c in ctx["team_overlaps"] for m in c["matches"] if m.get('reeks')})
+    team_filter = [t for t in dict.fromkeys(request.args.getlist("team")) if t in team_options]
+    if len(team_filter) == len(team_options):
+        team_filter = []
+    ctx["team_filter"] = team_filter
+    if team_filter:
+        ctx["team_overlaps"] = [c for c in ctx["team_overlaps"]
+                                if any(m.get('reeks') in team_filter for m in c["matches"])]
+
     hidden_resolved = 0
     if not show_resolved:
         def only_open(conflicts):
@@ -5768,6 +5782,7 @@ def _render_conflicts(conflict_view):
         conflict_statuses=CONFLICT_STATUSES,
         status_labels=CONFLICT_STATUS_LABELS,
         open_counts=open_counts,
+        team_options=team_options,
         hidden_resolved=hidden_resolved,
         show_resolved=show_resolved,
         vanished=vanished,
@@ -5813,6 +5828,9 @@ def _conflicts_redirect_after_action(season_id, anchor=None):
     compare = [t for t in request.form.getlist("compare_teams") if t]
     if compare:
         args["compare_teams"] = compare
+    teams = [t for t in dict.fromkeys(request.form.getlist("team")) if t and len(t) <= 100][:50]
+    if teams:
+        args["team"] = teams
     if anchor:
         args["_anchor"] = anchor
     return redirect(url_for(endpoint, **args))
@@ -6930,6 +6948,9 @@ def conflicts_suggestions():
             back_args[flag] = "1"
     if ctx["compare_teams"]:
         back_args["compare_teams"] = ctx["compare_teams"]
+    teams = [t for t in dict.fromkeys(request.args.getlist("team")) if t and len(t) <= 100][:50]
+    if teams:
+        back_args["team"] = teams
     return render_template("conflict_suggestions.html", conflict=conflict, suggestions=suggestions,
                            settings=settings, step=MOVE_STEP_MINUTES,
                            back_url=url_for("conflicts_" + view, **back_args))

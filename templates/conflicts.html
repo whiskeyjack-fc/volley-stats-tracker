@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import filter_select %}
+{% from "_macros.html" import filter_select, filter_multiselect %}
 {% macro travel_label(m) -%}
   {% if m.travel_status == 'home' %}Thuis
   {% elif m.travel_status == 'uncertain' %}{{ m.travel_minutes }} min (ploeg onbekend, standaard)
@@ -7,9 +7,10 @@
   {% else %}{{ m.travel_minutes }} min{% endif %}
 {%- endmacro %}
 {% block title %}{% if conflict_view == 'sporthal' %}Sporthalconflicten{% elif conflict_view == 'teamoverlap' %}Teamoverlap{% else %}Persoonlijke conflicten{% endif %} — VolleyStats{% endblock %}
-{% macro state_inputs() -%}
+{% macro state_inputs(with_team=true) -%}
   {% if show_resolved %}<input type="hidden" name="show_resolved" value="1">{% endif %}
   {% if include_players %}<input type="hidden" name="include_players" value="1">{% endif %}
+  {% if with_team %}{% for t in team_filter %}<input type="hidden" name="team" value="{{ t }}">{% endfor %}{% endif %}
 {%- endmacro %}
 {% macro resolution_panel(c) -%}
   {% set r = c.resolution %}
@@ -148,7 +149,7 @@
 
 {# ── Control bar ── #}
 <form method="get" action="{{ url_for('conflicts_' ~ conflict_view) }}" class="filter-bar">
-  {{ state_inputs() }}
+  {{ state_inputs(false) }}
   {% call filter_select("season_id", "— Seizoen —") %}
     {% for s in seasons %}
     <option value="{{ s.id }}" {% if s.id == selected_season_id %}selected{% endif %}>{{ s.name }}</option>
@@ -386,12 +387,33 @@
     overlappen, reistijd inbegrepen. Niet elke gedeelde speler speelt in elke wedstrijd mee: beoordeel het conflict
     en leg de status vast.
   </p>
+  {% if team_options %}
+  <form method="get" action="{{ url_for('conflicts_teamoverlap') }}" class="filter-bar" style="margin-bottom:1rem">
+    <input type="hidden" name="season_id" value="{{ selected_season_id or '' }}">
+    {{ state_inputs(false) }}
+    {% for t in compare_teams %}<input type="hidden" name="compare_teams" value="{{ t }}">{% endfor %}
+    {% call filter_multiselect('team', 'Teams', team_filter | length) %}
+      {% for reeks in team_options %}
+      <label class="ms-option">
+        <input type="checkbox" name="team" value="{{ reeks }}"
+               {% if (not team_filter) or (reeks in team_filter) %}checked{% endif %}>
+        {{ team_labels.get(reeks, reeks) }}
+      </label>
+      {% endfor %}
+    {% endcall %}
+    {% if team_filter %}
+    <a class="btn btn-sm btn-outline" href="{{ url_for('conflicts_teamoverlap', **dict(view_args, team=None)) }}">Alle teams tonen</a>
+    {% endif %}
+    <button type="submit" class="btn btn-sm btn-outline" style="display:none">Filter</button>
+  </form>
+  <script src="{{ url_for('static', filename='js/filter-multiselect.js') }}"></script>
+  {% endif %}
   {% if team_overlaps %}
     {% for group in team_overlaps %}
       {{ team_card(group.matches, '🏐', group.matches | length ~ ' team' ~ ('overlap' if group.matches | length == 2 else 's overlappen'), conflict=group) }}
     {% endfor %}
   {% else %}
-  <p class="empty-state">Geen overlap gevonden tussen teams met gedeelde spelers.</p>
+  <p class="empty-state">{% if team_filter %}Geen open overlap gevonden voor de geselecteerde teams.{% else %}Geen overlap gevonden tussen teams met gedeelde spelers.{% endif %}</p>
   {% endif %}
   {{ vanished_section(vanished) }}
 
