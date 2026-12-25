@@ -6,11 +6,13 @@ import io
 import re
 import math
 import json
+import hashlib
 import unicodedata
 import requests
 import xml.etree.ElementTree as ET
 import markdown_it
 from datetime import datetime, timedelta, UTC
+from itertools import combinations
 from flask import Flask, render_template, request, redirect, url_for, jsonify, make_response, g, flash, session, abort
 from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
 from flask_limiter import Limiter
@@ -580,6 +582,29 @@ def migrate_db():
             venue_name TEXT NOT NULL,
             minutes INTEGER NOT NULL CHECK(minutes BETWEEN 0 AND 1440)
         )""",
+        """CREATE TABLE IF NOT EXISTS conflict_resolutions (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            conflict_key  TEXT NOT NULL UNIQUE,
+            conflict_type TEXT NOT NULL,
+            status        TEXT NOT NULL DEFAULT 'open',
+            comment       TEXT NOT NULL DEFAULT '',
+            fingerprint   TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            updated_by    TEXT NOT NULL,
+            updated_at    TEXT NOT NULL
+        )""",
+        """CREATE TABLE IF NOT EXISTS conflict_resolution_log (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            conflict_key TEXT NOT NULL,
+            old_status   TEXT,
+            new_status   TEXT,
+            comment      TEXT NOT NULL DEFAULT '',
+            changed_by   TEXT NOT NULL,
+            changed_at   TEXT NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_conflict_log_key ON conflict_resolution_log(conflict_key)",
+        "ALTER TABLE conflict_resolutions ADD COLUMN season_id INTEGER",
+        "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         # Backfill kit_items.team_id with the season-aware current team for the
         # assigned profile (fixes stale team_id from the old non-season-aware lookup)
         """UPDATE kit_items SET team_id = (
@@ -5564,35 +5589,34 @@ def travel_times_settings():
                            fallback_minutes=TRAVEL_FALLBACK_MINUTES)
 
 
-def _render_conflicts(conflict_view):
-    db = get_db()
+def _compute_conflicts(db, requested_season_id, raw_compare, include_players=False):
     ucond, uparams = _uid_cond()
     seasons = [dict(s) for s in db.execute(
         f"SELECT id, name FROM seasons WHERE 1=1{ucond} ORDER BY name DESC", uparams
     ).fetchall()]
 
     valid_season_ids = {s['id'] for s in seasons}
-    selected_season_id = request.args.get("season_id", type=int)
+    selected_season_id = requested_season_id
     if selected_season_id not in valid_season_ids:
         selected_season_id = seasons[0]['id'] if seasons else None
 
     fetched_at, all_matches = _get_match_cache(db)
     no_cache = all_matches is None
-
+    cache_outdated = bool(all_matches) and not any(m.get('nr') for m in all_matches)
     sporthal_conflicts = []
     sporthal_warnings  = []
     team_overlaps      = []
+    adhoc_overlaps     = []
+    roster_overlaps    = []
     person_conflicts   = {}
     available_teams    = []
     team_labels        = {}
     compare_teams      = []
     travel_warnings    = []
     team_schedule      = []
+    schedule           = None
     if not no_cache and selected_season_id:
         future = _filter_future_matches(all_matches)
-        sporthal_groups    = _detect_sporthal_conflicts(future)
-        sporthal_conflicts = [g for g in sporthal_groups if g['severity'] == 'conflict']
-        sporthal_warnings  = [g for g in sporthal_groups if g['severity'] == 'warning']
 
         # All club teams that have a federation reeks code configured.
         # Season-scoping is implicit: only reeks codes that appear in the current XML
@@ -5604,18 +5628,24 @@ def _render_conflicts(conflict_view):
         ).fetchall()
         season_reeks = {r['federation_reeks'] for r in season_reeks_rows}
 
+        schedule_ctx = _load_schedule_context(db, selected_season_id, season_reeks)
+        detected = _detect_schedule(future, schedule_ctx, include_players)
+        sporthal_groups    = detected['sporthal_groups']
+        sporthal_conflicts = [g for g in sporthal_groups if g['severity'] == 'conflict']
+        sporthal_warnings  = [g for g in sporthal_groups if g['severity'] == 'warning']
+        travel_matches     = detected['travel_matches']
+        roster_overlaps    = detected['roster_overlaps']
+        person_conflicts   = detected['person_conflicts']
+        schedule = {'future': future, 'ctx': schedule_ctx}
+
         # All XML matches for the season's teams (past + future) so the picker stays
         # populated even when all scheduled matches have already been played.
         if season_reeks:
             season_all    = [m for m in all_matches if m.get('reeks') in season_reeks]
-            season_future = [m for m in future     if m.get('reeks') in season_reeks]
         else:
             # Fallback: no players configured for this season → show all future teams
             season_all    = list(future)
-            season_future = list(future)
 
-        estimates = _venue_travel_estimates(db)
-        travel_matches = [_with_travel(m, estimates) for m in season_future]
         travel_warnings = sorted({
             (m.get('sporthal') or 'Onbekende locatie', m['travel_status'])
             for m in travel_matches if m['travel_status'] in ('fallback', 'uncertain')
@@ -5627,13 +5657,11 @@ def _render_conflicts(conflict_view):
         # so filtering by 'ploeg' would pull in matches from teams that weren't picked.
         season_reeks_present = {m['reeks'] for m in season_all if m.get('reeks')}
         available_teams = sorted(season_reeks & season_reeks_present)
-        raw_compare = request.args.getlist('compare_teams')
+        raw_compare = raw_compare or []
         compare_teams = [t for t in raw_compare if t in available_teams]
         if len(compare_teams) >= 2:
             overlap_matches = [m for m in travel_matches if m.get('reeks') in compare_teams]
-            team_overlaps = _detect_team_overlaps(overlap_matches)
-        else:
-            team_overlaps = []
+            adhoc_overlaps = _detect_team_overlaps(overlap_matches)
         if len(compare_teams) == 1:
             team_schedule = _team_schedule_days(travel_matches, compare_teams[0])
 
@@ -5651,28 +5679,100 @@ def _render_conflicts(conflict_view):
             for reeks, names in reeks_short_names.items()
         }
 
-        merged = _merge_matches_with_people(future, db, selected_season_id)
-        person_conflicts = _detect_person_conflicts(
-            [_with_travel(m, estimates) for m in merged]
-        )
+    sporthal_conflicts = [_sporthal_conflict(g) for g in sporthal_conflicts]
+    sporthal_warnings  = [_sporthal_conflict(g) for g in sporthal_warnings]
+    team_overlaps      = [_team_overlap_conflict(g, team_labels, shared) for g, shared in roster_overlaps]
+    person_conflicts   = {
+        name: [_person_conflict(name, g) for g in groups]
+        for name, groups in person_conflicts.items()
+    }
+
+    return {
+        "sporthal_conflicts": sporthal_conflicts,
+        "sporthal_warnings": sporthal_warnings,
+        "team_overlaps": team_overlaps,
+        "adhoc_overlaps": adhoc_overlaps,
+        "team_schedule": team_schedule,
+        "available_teams": available_teams,
+        "team_labels": team_labels,
+        "compare_teams": compare_teams,
+        "include_players": include_players,
+        "person_conflicts": person_conflicts,
+        "travel_warnings": travel_warnings,
+        "fetched_at": fetched_at,
+        "no_cache": no_cache,
+        "cache_outdated": cache_outdated,
+        "selected_season_id": selected_season_id,
+        "schedule": schedule,
+    }
+
+
+def _conflict_view_args(ctx):
+    """URL args that carry the current view state across links, forms and redirects."""
+    args = {"season_id": ctx["selected_season_id"]}
+    if request.values.get("show_resolved") == "1":
+        args["show_resolved"] = "1"
+    if ctx["include_players"]:
+        args["include_players"] = "1"
+    if ctx["compare_teams"]:
+        args["compare_teams"] = ctx["compare_teams"]
+    return args
+
+
+def _render_conflicts(conflict_view):
+    db = get_db()
+    ctx = _compute_conflicts(db, request.args.get("season_id", type=int),
+                             request.args.getlist("compare_teams"),
+                             request.args.get("include_players") == "1")
+    show_resolved = request.args.get("show_resolved") == "1"
+
+    resolutions = _load_resolutions(db)
+    history = _load_resolution_history(db)
+    all_conflicts = _all_conflicts(ctx)
+    _attach_resolutions(all_conflicts, resolutions, history)
+    vanished_types = {
+        "sporthal": ("sporthal",),
+        "teamoverlap": ("teamoverlap",),
+        "persons": ("persons", "player_persons") if ctx["include_players"] else ("persons",),
+    }[conflict_view]
+    vanished = []
+    if not ctx["no_cache"] and not ctx["cache_outdated"]:
+        vanished = _vanished_resolutions(resolutions, history, {c["key"] for c in all_conflicts},
+                                         vanished_types, ctx["selected_season_id"])
+
+    open_counts = {
+        "sporthal": sum(1 for c in ctx["sporthal_conflicts"] if c["is_open"]),
+        "teamoverlap": sum(1 for c in ctx["team_overlaps"] if c["is_open"]),
+        "persons": sum(1 for groups in ctx["person_conflicts"].values()
+                       if any(c["is_open"] for c in groups)),
+    }
+    hidden_resolved = 0
+    if not show_resolved:
+        def only_open(conflicts):
+            nonlocal hidden_resolved
+            kept = [c for c in conflicts if c["is_open"]]
+            hidden_resolved += len(conflicts) - len(kept)
+            return kept
+        ctx["sporthal_conflicts"] = only_open(ctx["sporthal_conflicts"])
+        ctx["sporthal_warnings"] = only_open(ctx["sporthal_warnings"])
+        ctx["team_overlaps"] = only_open(ctx["team_overlaps"])
+        ctx["person_conflicts"] = {
+            name: kept for name, groups in ctx["person_conflicts"].items()
+            if (kept := only_open(groups))
+        }
 
     return render_template(
         "conflicts.html",
         conflict_view=conflict_view,
-        sporthal_conflicts=sporthal_conflicts,
-        sporthal_warnings=sporthal_warnings,
-        team_overlaps=team_overlaps,
-        team_schedule=team_schedule,
-        available_teams=available_teams,
-        team_labels=team_labels,
-        compare_teams=compare_teams,
-        person_conflicts=person_conflicts,
-        travel_warnings=travel_warnings,
         travel_fallback_minutes=TRAVEL_FALLBACK_MINUTES,
-        fetched_at=fetched_at,
-        no_cache=no_cache,
-        seasons=seasons,
-        selected_season_id=selected_season_id,
+        conflict_statuses=CONFLICT_STATUSES,
+        status_labels=CONFLICT_STATUS_LABELS,
+        open_counts=open_counts,
+        hidden_resolved=hidden_resolved,
+        show_resolved=show_resolved,
+        vanished=vanished,
+        view_args=_conflict_view_args(ctx),
+        **ctx,
     )
 
 
@@ -5700,12 +5800,22 @@ def conflicts_persons():
     return _render_conflicts("persons")
 
 
-def _conflicts_redirect_after_action(season_id):
+def _conflicts_redirect_after_action(season_id, anchor=None):
     view = request.form.get("view", "sporthal")
     if view not in _CONFLICT_VIEWS:
         view = "sporthal"
     endpoint = "conflicts_" + view
-    return redirect(url_for(endpoint, season_id=season_id))
+    args = {"season_id": season_id}
+    if request.form.get("show_resolved") == "1":
+        args["show_resolved"] = "1"
+    if request.form.get("include_players") == "1":
+        args["include_players"] = "1"
+    compare = [t for t in request.form.getlist("compare_teams") if t]
+    if compare:
+        args["compare_teams"] = compare
+    if anchor:
+        args["_anchor"] = anchor
+    return redirect(url_for(endpoint, **args))
 
 
 @app.route("/conflicts/refresh", methods=["POST"])
@@ -5748,6 +5858,238 @@ def conflicts_upload_xml():
     db.commit()
     flash(f"Wedstrijddata geladen: {len(matches)} wedstrijden.", "success")
     return _conflicts_redirect_after_action(season_id)
+
+
+@app.route("/conflicts/resolution", methods=["POST"])
+@login_required
+def conflicts_resolution():
+    if not can_view_all():
+        return "Forbidden", 403
+    key = request.form.get("conflict_key", "").strip()
+    action = request.form.get("action", "save")
+    if len(key) > 500 or not _CONFLICT_KEY_RE.match(key) or action not in ("save", "delete"):
+        abort(400)
+    season_id = request.form.get("season_id", type=int)
+    anchor = _conflict_anchor(key)
+    db = get_db()
+    existing = db.execute("SELECT * FROM conflict_resolutions WHERE conflict_key=?", (key,)).fetchone()
+    now = datetime.now(UTC).isoformat()
+
+    if action == "delete":
+        if existing is None:
+            abort(404)
+        db.execute("DELETE FROM conflict_resolutions WHERE conflict_key=?", (key,))
+        db.execute(
+            "INSERT INTO conflict_resolution_log (conflict_key, old_status, new_status, comment, changed_by, changed_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (key, existing["status"], None, "Beoordeling verwijderd", current_user.email, now)
+        )
+        db.commit()
+        flash("Beoordeling verwijderd.", "success")
+        return _conflicts_redirect_after_action(season_id)
+
+    status = request.form.get("status", "")
+    comment = request.form.get("comment", "").strip()
+    if status not in CONFLICT_STATUS_LABELS or len(comment) > CONFLICT_COMMENT_MAX:
+        abort(400)
+
+    ctx = _compute_conflicts(db, season_id, request.form.getlist("compare_teams"),
+                             request.form.get("include_players") == "1")
+    conflict = next((c for c in _all_conflicts(ctx) if c["key"] == key), None)
+    if conflict is None and existing is None:
+        flash("Dit conflict bestaat niet meer; de pagina is mogelijk verouderd.", "error")
+        return _conflicts_redirect_after_action(season_id)
+    if conflict is not None:
+        fingerprint, snapshot_json = conflict["fingerprint"], json.dumps(conflict["snapshot"])
+        resolution_season = None if conflict["type"] == "sporthal" else ctx["selected_season_id"]
+    else:
+        fingerprint, snapshot_json = existing["fingerprint"], existing["snapshot_json"]
+        resolution_season = existing["season_id"]
+
+    if (existing is not None and existing["status"] == status
+            and existing["comment"] == comment and existing["fingerprint"] == fingerprint):
+        flash("Geen wijzigingen om op te slaan.", "warning")
+        return _conflicts_redirect_after_action(season_id, anchor)
+
+    try:
+        db.execute(
+            "INSERT INTO conflict_resolutions "
+            "(conflict_key, conflict_type, status, comment, fingerprint, snapshot_json, updated_by, updated_at, season_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(conflict_key) DO UPDATE SET status=excluded.status, comment=excluded.comment, "
+            "fingerprint=excluded.fingerprint, snapshot_json=excluded.snapshot_json, "
+            "updated_by=excluded.updated_by, updated_at=excluded.updated_at, season_id=excluded.season_id",
+            (key, _conflict_type_from_key(key), status, comment, fingerprint, snapshot_json,
+             current_user.email, now, resolution_season)
+        )
+        db.execute(
+            "INSERT INTO conflict_resolution_log (conflict_key, old_status, new_status, comment, changed_by, changed_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (key, existing["status"] if existing else None, status, comment, current_user.email, now)
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        print(f"conflicts_resolution error: {exc}", file=sys.stderr)
+        flash("Opslaan van de beoordeling is mislukt.", "error")
+        return _conflicts_redirect_after_action(season_id, anchor)
+    flash("Beoordeling opgeslagen.", "success")
+    return _conflicts_redirect_after_action(season_id, anchor)
+
+
+# ── Conflict resolutions (status + comment per computed conflict) ─────────────
+# Conflicts are never stored; a resolution is attached to a deterministic key built
+# from the federation match numbers, plus a fingerprint of the members' date/time/venue
+# so a later schedule change can be flagged as "changed since reviewed".
+
+CONFLICT_STATUSES = [
+    ("open", "Open"),
+    ("ok", "OK"),
+    ("no_action", "Geen actie nodig"),
+    ("consider_moving", "Overweeg verplaatsing"),
+    ("waiting_opponent", "Wacht op tegenpartij"),
+    ("moved", "Verplaatst"),
+]
+CONFLICT_STATUS_LABELS = dict(CONFLICT_STATUSES)
+_RESOLVED_STATUSES = frozenset({"ok", "no_action", "moved"})
+CONFLICT_COMMENT_MAX = 2000
+_CONFLICT_KEY_RE = re.compile(r'^(sporthal\|\d{4}-\d{2}-\d{2}|team\|[\w.+-]+|(person|player)\|\d+\|[\w.+-]+)$')
+_CONFLICT_KEY_TYPES = {"sporthal": "sporthal", "team": "teamoverlap", "person": "persons",
+                       "player": "player_persons"}
+
+
+def _conflict_type_from_key(key):
+    return _CONFLICT_KEY_TYPES[key.split("|", 1)[0]]
+
+
+def _conflict_anchor(key):
+    return "c-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
+
+
+def _match_ref(m):
+    """Stable identifier of a federation match: its `nr`, or a hash of reeks + teams for
+    cache entries stored before `nr` was parsed."""
+    nr = (m.get('nr') or '').strip()
+    if nr:
+        return re.sub(r'[^\w.-]', '_', nr)
+    raw = '|'.join((m.get('reeks') or '', m.get('thuisploeg') or '', m.get('bezoekersploeg') or ''))
+    return 'x' + hashlib.sha1(raw.encode('utf-8')).hexdigest()[:10]
+
+
+def _refs_key(matches):
+    refs = '+'.join(sorted({_match_ref(m) for m in matches}))
+    return refs if len(refs) <= 200 else 'h' + hashlib.sha1(refs.encode('utf-8')).hexdigest()[:24]
+
+
+def _conflict_fingerprint(matches):
+    parts = sorted('|'.join((_match_ref(m), m.get('datum') or '', m.get('aanvangsuur') or '',
+                             m.get('sporthal') or '')) for m in matches)
+    return hashlib.sha1('\n'.join(parts).encode('utf-8')).hexdigest()
+
+
+def _parse_datum(value):
+    try:
+        return datetime.strptime(value, "%d/%m/%Y").date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _make_conflict(ctype, key, title, matches, **extra):
+    fields = ('reeks', 'datum', 'aanvangsuur', 'thuisploeg', 'bezoekersploeg', 'sporthal')
+    return {
+        'type': ctype,
+        'key': key,
+        'anchor': _conflict_anchor(key),
+        'title': title,
+        'matches': matches,
+        'fingerprint': _conflict_fingerprint(matches),
+        'snapshot': {'title': title, 'matches': [{f: m.get(f) or '' for f in fields} for m in matches]},
+        **extra,
+    }
+
+
+def _sporthal_conflict(group):
+    matches = group['matches']
+    day = _parse_datum(matches[0]['datum'])
+    return _make_conflict('sporthal', f"sporthal|{day.isoformat()}",
+                          f"{matches[0]['datum']} · {BELVOC_SPORTHAL}", matches,
+                          severity=group['severity'])
+
+
+def _team_overlap_conflict(group, team_labels, shared_players=()):
+    reeks = sorted({m.get('reeks') or '' for m in group})
+    title = f"{group[0]['datum']} · " + " / ".join(team_labels.get(r, r) for r in reeks)
+    return _make_conflict('teamoverlap', f"team|{_refs_key(group)}", title, group,
+                          shared_players=list(shared_players))
+
+
+def _person_conflict(name, group):
+    is_player = group[0].get('person_kind') == 'player'
+    prefix, ctype = ('player', 'player_persons') if is_player else ('person', 'persons')
+    return _make_conflict(ctype, f"{prefix}|{group[0].get('profile_id')}|{_refs_key(group)}",
+                          f"{name} · {group[0]['datum']}", group)
+
+
+def _all_conflicts(ctx):
+    return (ctx["sporthal_conflicts"] + ctx["sporthal_warnings"] + ctx["team_overlaps"]
+            + [c for groups in ctx["person_conflicts"].values() for c in groups])
+
+
+def _load_resolutions(db):
+    return {r['conflict_key']: dict(r) for r in db.execute(
+        "SELECT conflict_key, conflict_type, status, comment, fingerprint, snapshot_json, "
+        "updated_by, updated_at, season_id FROM conflict_resolutions"
+    ).fetchall()}
+
+
+def _load_resolution_history(db):
+    history = {}
+    for r in db.execute(
+        "SELECT conflict_key, old_status, new_status, comment, changed_by, changed_at "
+        "FROM conflict_resolution_log ORDER BY id DESC"
+    ).fetchall():
+        history.setdefault(r['conflict_key'], []).append(dict(r))
+    return history
+
+
+def _attach_resolutions(conflicts, resolutions, history):
+    """Add 'resolution', 'history' and 'is_open' to each conflict. A conflict needs
+    attention (is_open) when it has no resolved status or its matches changed since the
+    resolution was saved."""
+    for c in conflicts:
+        stored = resolutions.get(c['key'])
+        c['history'] = history.get(c['key'], [])
+        if stored is None:
+            c['resolution'] = None
+            c['is_open'] = True
+            continue
+        changed = stored['fingerprint'] != c['fingerprint']
+        c['resolution'] = {**stored, 'changed': changed}
+        c['is_open'] = changed or stored['status'] not in _RESOLVED_STATUSES
+
+
+def _vanished_resolutions(resolutions, history, current_keys, types, season_id):
+    """Saved resolutions whose conflict is no longer detected (e.g. a match was moved)
+    but that still concern upcoming matches. Roster-derived conflicts are only
+    comparable within the season they were saved for."""
+    today = datetime.now().date()
+    result = []
+    for key, stored in resolutions.items():
+        if key in current_keys or stored['conflict_type'] not in types:
+            continue
+        if stored['conflict_type'] != 'sporthal' and stored['season_id'] != season_id:
+            continue
+        try:
+            snapshot = json.loads(stored['snapshot_json'])
+        except (TypeError, ValueError):
+            continue
+        dates = [d for d in (_parse_datum(m.get('datum')) for m in snapshot.get('matches', [])) if d]
+        if not dates or max(dates) < today:
+            continue
+        result.append({**stored, 'anchor': _conflict_anchor(key), 'snapshot': snapshot,
+                       'history': history.get(key, []), 'first_date': min(dates)})
+    result.sort(key=lambda r: (r['first_date'], r['conflict_key']))
+    return result
 
 
 # ── Federation conflict-checker helpers ───────────────────────────────────────
@@ -5933,6 +6275,8 @@ def _parse_federation_xml(xml_bytes):
         bezoekersploeg = w.findtext('bezoekersploeg', default='')
         ploeg = thuisploeg if 'vc belvoc belsele' in thuisploeg.lower() else bezoekersploeg
         matches.append({
+            'nr':             (w.findtext('nr', default='') or '').strip(),
+            'postponed':      (w.findtext('postponed', default='') or '').strip() == '1',
             'datum':          datum,
             'aanvangsuur':    aanvangsuur,
             'reeks':          reeks,
@@ -6120,88 +6464,151 @@ def _travel_overlap_groups(matches):
     return groups
 
 
-def _merge_matches_with_people(matches, db, season_id):
-    """Enrich match list with coach/player assignments from club_team_players.
+def _load_people(db, season_id):
+    """Return (team_lookup, people) from the season's rosters.
 
-    Returns a flat list of dicts combining match fields with:
-        profile_id, person_name, involvement ('coach' | 'speler' | None)
-
-    For each match the team is resolved via
-        (_normalize_ploeg(ct.name), ct.federation_reeks) → club_team.id
-    Then club_team_players is queried for coaches (roles LIKE '%coach%').
-    Additionally, each found coach is checked for player roles on other teams
-    in the same season; those matches are added as involvement='speler' rows.
-    Matches with no resolved team produce a single row with None person fields.
-    """
-    # Build lookup: (norm_name, reeks) → team_id
+    team_lookup maps (_normalize_ploeg(ct.name), ct.federation_reeks) → club_team.id;
+    people maps profile_id → {'name', 'teams': {team_id: 'coach' | 'speler'}, 'is_coach'}."""
     team_rows = db.execute(
         "SELECT id, name, federation_reeks FROM club_teams WHERE federation_reeks IS NOT NULL"
     ).fetchall()
-    team_lookup = {}
-    for t in team_rows:
-        key = (_normalize_ploeg(t['name']), t['federation_reeks'])
-        team_lookup[key] = t['id']
+    team_lookup = {(_normalize_ploeg(t['name']), t['federation_reeks']): t['id'] for t in team_rows}
 
-    # For each match resolve team_id and fetch coaches
-    merged = []
-    all_coach_teams = {}   # profile_id → set of team_ids where they are coach
+    roster = db.execute(
+        "SELECT ctp.team_id, ctp.profile_id, ctp.roles, pp.first_name, pp.last_name "
+        "FROM club_team_players ctp "
+        "JOIN player_profiles pp ON pp.id = ctp.profile_id "
+        "WHERE ctp.season_id=? AND ctp.profile_id IS NOT NULL",
+        (season_id,)
+    ).fetchall()
+    people = {}
+    for r in roster:
+        roles = r['roles'] or ''
+        is_coach = 'coach' in roles
+        is_player = not roles or 'player' in roles
+        if not (is_coach or is_player):
+            continue
+        person = people.setdefault(r['profile_id'], {
+            'name': (r['first_name'] + ' ' + r['last_name']).strip(),
+            'teams': {},
+            'is_coach': False,
+        })
+        person['is_coach'] = person['is_coach'] or is_coach
+        if is_coach:
+            person['teams'][r['team_id']] = 'coach'
+        else:
+            person['teams'].setdefault(r['team_id'], 'speler')
+    return team_lookup, people
 
+
+def _merge_matches_with_people(matches, people_ctx, include_players=False):
+    """Enrich match list with coach/player assignments from the season rosters.
+
+    Returns a flat list of dicts combining match fields with:
+        profile_id, person_name, involvement ('coach' | 'speler'),
+        person_kind ('coach' | 'player')
+
+    Each match's team is resolved via team_lookup (see _load_people).
+    Every coach of the season gets a row for the matches of the teams they coach plus
+    'speler' rows for matches of teams where they are on the roster as player.
+    With include_players=True, players who are on 2+ team rosters (and no coach) get
+    'speler' rows too. Matches whose team cannot be resolved produce no rows.
+    """
+    team_lookup, people = people_ctx
+    matches_by_team = {}
     for m in matches:
-        key = (_normalize_ploeg(m['ploeg']), m['reeks'])
-        team_id = team_lookup.get(key)
-        if team_id is None:
-            merged.append({**m, 'profile_id': None, 'person_name': None, 'involvement': None, '_team_id': None})
+        team_id = team_lookup.get((_normalize_ploeg(m['ploeg']), m['reeks']))
+        if team_id is not None:
+            matches_by_team.setdefault(team_id, []).append(m)
+
+    merged = []
+    for pid, person in sorted(people.items(), key=lambda item: (item[1]['name'], item[0])):
+        if not person['is_coach'] and not (include_players and len(person['teams']) >= 2):
             continue
-        coaches = db.execute(
-            "SELECT ctp.profile_id, pp.first_name, pp.last_name "
-            "FROM club_team_players ctp "
-            "JOIN player_profiles pp ON pp.id = ctp.profile_id "
-            "WHERE ctp.team_id=? AND ctp.season_id=? AND ctp.roles LIKE '%coach%'",
-            (team_id, season_id)
-        ).fetchall()
-        if not coaches:
-            merged.append({**m, 'profile_id': None, 'person_name': None, 'involvement': None, '_team_id': team_id})
-            continue
-        for c in coaches:
-            pid  = c['profile_id']
-            name = (c['first_name'] + ' ' + c['last_name']).strip()
-            merged.append({**m, 'profile_id': pid, 'person_name': name, 'involvement': 'coach', '_team_id': team_id})
-            all_coach_teams.setdefault(pid, set()).add(team_id)
-
-    # For each coach, find player roles on other teams in this season
-    for pid, coach_team_ids in all_coach_teams.items():
-        placeholders = ','.join('?' * len(coach_team_ids))
-        player_teams = db.execute(
-            f"SELECT ct.id AS team_id, ct.name, ct.federation_reeks "
-            f"FROM club_team_players ctp "
-            f"JOIN club_teams ct ON ct.id = ctp.team_id "
-            f"WHERE ctp.profile_id=? AND ctp.season_id=? AND ctp.roles LIKE '%player%' "
-            f"AND ctp.team_id NOT IN ({placeholders})",
-            [pid, season_id] + list(coach_team_ids)
-        ).fetchall()
-
-        # Fetch person_name once (already known but look it up for safety)
-        pp = db.execute(
-            "SELECT first_name, last_name FROM player_profiles WHERE id=?", (pid,)
-        ).fetchone()
-        person_name = (pp['first_name'] + ' ' + pp['last_name']).strip() if pp else ''
-
-        for pt in player_teams:
-            if not pt['federation_reeks']:
-                continue
-            pt_norm = _normalize_ploeg(pt['name'])
-            pt_reeks = pt['federation_reeks']
-            for m in matches:
-                if _normalize_ploeg(m['ploeg']) == pt_norm and m['reeks'] == pt_reeks:
-                    merged.append({
-                        **m,
-                        'profile_id':  pid,
-                        'person_name': person_name,
-                        'involvement': 'speler',
-                        '_team_id':    pt['team_id'],
-                    })
-
+        for team_id, involvement in person['teams'].items():
+            for m in matches_by_team.get(team_id, []):
+                merged.append({
+                    **m,
+                    'profile_id':  pid,
+                    'person_name': person['name'],
+                    'involvement': involvement,
+                    'person_kind': 'coach' if person['is_coach'] else 'player',
+                    '_team_id':    team_id,
+                })
     return merged
+
+
+def _roster_players_by_reeks(db, season_id):
+    """Return ({reeks: {profile_id}}, {profile_id: name}) for the season's player rosters."""
+    players_by_reeks, names = {}, {}
+    for r in db.execute(
+        "SELECT ct.federation_reeks, ctp.profile_id, ctp.roles, pp.first_name, pp.last_name "
+        "FROM club_team_players ctp "
+        "JOIN club_teams ct ON ct.id = ctp.team_id "
+        "JOIN player_profiles pp ON pp.id = ctp.profile_id "
+        "WHERE ctp.season_id=? AND ctp.profile_id IS NOT NULL AND ct.federation_reeks IS NOT NULL",
+        (season_id,)
+    ).fetchall():
+        roles = r['roles'] or ''
+        if roles and 'player' not in roles:
+            continue
+        players_by_reeks.setdefault(r['federation_reeks'], set()).add(r['profile_id'])
+        names[r['profile_id']] = (r['first_name'] + ' ' + r['last_name']).strip()
+    return players_by_reeks, names
+
+
+def _detect_roster_team_overlaps(matches, players_by_reeks, names, only_reeks=None):
+    """Find overlapping matches of team pairs that share at least one rostered player.
+
+    Returns a chronologically sorted list of (group, shared_player_names), where group is
+    a list of ≥2 time-overlapping (travel included) match dicts from exactly those two teams.
+    only_reeks limits the pairs to those involving that reeks (used by what-if evaluation)."""
+    result = []
+    for reeks_a, reeks_b in combinations(sorted(players_by_reeks), 2):
+        if only_reeks is not None and only_reeks not in (reeks_a, reeks_b):
+            continue
+        shared = players_by_reeks[reeks_a] & players_by_reeks[reeks_b]
+        if not shared:
+            continue
+        pair_matches = [m for m in matches if m.get('reeks') in (reeks_a, reeks_b)]
+        shared_names = sorted(names[p] for p in shared)
+        result.extend((group, shared_names) for group in _detect_team_overlaps(pair_matches))
+    result.sort(key=lambda item: (_parse_datum(item[0][0]['datum']) or datetime.max.date(),
+                                  item[0][0].get('aanvangsuur') or '', item[0][0].get('reeks') or ''))
+    return result
+
+
+def _load_schedule_context(db, season_id, season_reeks):
+    """Everything detection needs besides the matches themselves, loaded once so the
+    schedule can be re-evaluated cheaply for what-if moves."""
+    players_by_reeks, names = _roster_players_by_reeks(db, season_id)
+    return {
+        'estimates': _venue_travel_estimates(db),
+        'season_reeks': season_reeks,
+        'players_by_reeks': players_by_reeks,
+        'names': names,
+        'people': _load_people(db, season_id),
+    }
+
+
+def _detect_schedule(matches, schedule_ctx, include_players=False, only_reeks=None):
+    """Run all detectors over `matches`; returns raw sporthal groups, roster team
+    overlaps, person conflicts and the travel-annotated season matches."""
+    sporthal_groups = _detect_sporthal_conflicts(matches)
+    season_reeks = schedule_ctx['season_reeks']
+    season_matches = [m for m in matches if m.get('reeks') in season_reeks] if season_reeks else list(matches)
+    estimates = schedule_ctx['estimates']
+    travel_matches = [_with_travel(m, estimates) for m in season_matches]
+    roster_overlaps = _detect_roster_team_overlaps(
+        travel_matches, schedule_ctx['players_by_reeks'], schedule_ctx['names'], only_reeks)
+    merged = _merge_matches_with_people(matches, schedule_ctx['people'], include_players)
+    person_conflicts = _detect_person_conflicts([_with_travel(m, estimates) for m in merged])
+    return {
+        'sporthal_groups': sporthal_groups,
+        'roster_overlaps': roster_overlaps,
+        'person_conflicts': person_conflicts,
+        'travel_matches': travel_matches,
+    }
 
 
 def _detect_person_conflicts(merged_rows):
@@ -6225,6 +6632,307 @@ def _detect_person_conflicts(merged_rows):
             name = games[0].get('person_name') or str(pid)
             result[name] = groups
     return result
+
+
+# ── Move suggestions (advisory what-if resolver for home matches) ─────────────
+# Only matches in the home hall can be proposed for a move; everything is advisory
+# (hall use outside Belvoc matches, referees, federation rules and opponent consent are
+# unknown to the system).
+
+MOVE_SETTINGS_KEY = "move_suggestions"
+MOVE_SETTINGS_DEFAULTS = {
+    "earliest": "09:00",
+    "latest": "20:30",
+    "weekdays": [5, 6],
+    "max_days": 14,
+    "min_lead_days": 14,
+    "latest_date": "",
+    "blocked_dates": [],
+}
+MOVE_STEP_MINUTES = 30
+MOVE_MAX_CLEAN_OPTIONS = 8
+MOVE_MAX_SIDE_EFFECT_OPTIONS = 3
+_ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def _load_move_settings(db):
+    settings = {**MOVE_SETTINGS_DEFAULTS}
+    row = db.execute("SELECT value FROM app_settings WHERE key=?", (MOVE_SETTINGS_KEY,)).fetchone()
+    if row:
+        try:
+            stored = json.loads(row['value'])
+        except (TypeError, ValueError):
+            stored = {}
+        if isinstance(stored, dict):
+            settings.update({k: v for k, v in stored.items() if k in settings})
+    return settings
+
+
+def _parse_move_settings_form(form):
+    """Validate the settings form; returns (settings, error_message)."""
+    try:
+        earliest = datetime.strptime(form.get("earliest", ""), "%H:%M")
+        latest = datetime.strptime(form.get("latest", ""), "%H:%M")
+    except ValueError:
+        return None, "Geef geldige uren op (UU:MM)."
+    if earliest >= latest:
+        return None, "Het vroegste uur moet voor het laatste uur liggen."
+    weekdays = sorted({int(w) for w in form.getlist("weekdays") if w in "0123456" and len(w) == 1})
+    numbers = {}
+    for field, limit in (("max_days", 60), ("min_lead_days", 365)):
+        raw = form.get(field, "").strip()
+        if not raw.isascii() or not raw.isdigit() or int(raw) > limit:
+            return None, f"Geef een geheel getal tussen 0 en {limit} op."
+        numbers[field] = int(raw)
+    latest_date = form.get("latest_date", "").strip()
+    if latest_date and not (_ISO_DATE_RE.match(latest_date) and _valid_iso_date(latest_date)):
+        return None, "Geef een geldige laatste speeldatum op."
+    blocked = set()
+    for line in form.get("blocked_dates", "").splitlines():
+        token = line.strip().split(None, 1)[0] if line.strip() else ""
+        if not token:
+            continue
+        if not (_ISO_DATE_RE.match(token) and _valid_iso_date(token)):
+            return None, f"Ongeldige geblokkeerde datum: {token[:20]} (gebruik JJJJ-MM-DD)."
+        blocked.add(token)
+    if len(blocked) > 500:
+        return None, "Te veel geblokkeerde datums."
+    return {
+        "earliest": earliest.strftime("%H:%M"),
+        "latest": latest.strftime("%H:%M"),
+        "weekdays": weekdays,
+        "max_days": numbers["max_days"],
+        "min_lead_days": numbers["min_lead_days"],
+        "latest_date": latest_date,
+        "blocked_dates": sorted(blocked),
+    }, None
+
+
+def _valid_iso_date(value):
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _kickoff_of(m):
+    return datetime.strptime(f"{m['datum']} {m['aanvangsuur']}", "%d/%m/%Y %H:%M")
+
+
+def _shifted_match(m, kickoff):
+    """Copy of match `m` moved to `kickoff`, with the same start/end offsets the
+    federation parser applies (promo reeks warm up earlier)."""
+    fmt = "%d/%m/%Y %H:%M"
+    offset = timedelta(minutes=150 if _PROMO_REEKS_RE.match(m.get('reeks') or '') else 60)
+    return {**m,
+            'datum': kickoff.strftime("%d/%m/%Y"),
+            'aanvangsuur': kickoff.strftime("%H:%M"),
+            'start': (kickoff - offset).strftime(fmt),
+            'einde': (kickoff + timedelta(hours=2)).strftime(fmt)}
+
+
+def _candidate_kickoffs(m, settings, today):
+    """Same-day time shifts plus other allowed days (weekday, notice period, blocked
+    dates and last playing date respected), in MOVE_STEP_MINUTES steps."""
+    original = _kickoff_of(m)
+    earliest = datetime.strptime(settings['earliest'], "%H:%M")
+    latest = datetime.strptime(settings['latest'], "%H:%M")
+    first_minute = earliest.hour * 60 + earliest.minute
+    last_minute = latest.hour * 60 + latest.minute
+    blocked = set(settings['blocked_dates'])
+    latest_date = settings['latest_date']
+    for day_offset in range(-settings['max_days'], settings['max_days'] + 1):
+        day = original.date() + timedelta(days=day_offset)
+        if day_offset != 0:
+            if (day < today + timedelta(days=settings['min_lead_days'])
+                    or day.weekday() not in settings['weekdays']
+                    or day.isoformat() in blocked
+                    or (latest_date and day.isoformat() > latest_date)):
+                continue
+        for minute in range(first_minute, last_minute + 1, MOVE_STEP_MINUTES):
+            kickoff = datetime(day.year, day.month, day.day, minute // 60, minute % 60)
+            if kickoff != original:
+                yield kickoff
+
+
+def _conflicts_from_detected(detected):
+    conflicts = [_sporthal_conflict(g) for g in detected['sporthal_groups']]
+    conflicts += [_team_overlap_conflict(g, {}, shared) for g, shared in detected['roster_overlaps']]
+    conflicts += [_person_conflict(name, g)
+                  for name, groups in detected['person_conflicts'].items() for g in groups]
+    return conflicts
+
+
+def _conflict_refs(conflict):
+    return {_match_ref(x) for x in conflict['matches']}
+
+
+def _evaluate_window(matches, schedule_ctx, dates, moved_ref, only_reeks, include_players=False):
+    """Detect conflicts among the matches on `dates`; returns [(conflict, involves_moved)]."""
+    subset = [dict(m) for m in matches if m.get('datum') in dates]
+    detected = _detect_schedule(subset, schedule_ctx, include_players, only_reeks)
+    return [(c, moved_ref in _conflict_refs(c)) for c in _conflicts_from_detected(detected)]
+
+
+_SEVERITY_RANK = {'warning': 1, 'conflict': 2}
+_MOVE_STATUS_RANK = {'fixed': 0, 'downgraded': 1, 'partial': 2}
+
+
+def _target_status(target, evaluated):
+    """'fixed' when no overlap of the target conflict remains, 'downgraded' when a hall
+    conflict becomes a mere warning, 'partial' when it remains only among other matches,
+    'unchanged' when the moved match is still involved."""
+    target_refs = _conflict_refs(target)
+    if target['type'] == 'sporthal':
+        remaining = [(c, moved) for c, moved in evaluated if c['key'] == target['key']]
+        if not remaining:
+            return 'fixed'
+        c, moved = remaining[0]
+        if _SEVERITY_RANK[c['severity']] < _SEVERITY_RANK[target['severity']]:
+            return 'downgraded'
+        return 'unchanged' if moved else 'partial'
+    same_person = target['key'].split('|')[:2] if target['type'] != 'teamoverlap' else None
+    remaining = [moved for c, moved in evaluated
+                 if c['type'] == target['type']
+                 and (same_person is None or c['key'].split('|')[:2] == same_person)
+                 and len(_conflict_refs(c) & target_refs) >= 2]
+    if not remaining:
+        return 'fixed'
+    return 'unchanged' if any(remaining) else 'partial'
+
+
+def _move_message(m, new_match):
+    label = " ".join(part for part in (m.get('nr'), f"({m['reeks']})" if m.get('reeks') else '') if part)
+    return (
+        "Beste,\n\n"
+        f"Wij vragen u vriendelijk om de wedstrijd {label} "
+        f"{m.get('thuisploeg') or ''} - {m.get('bezoekersploeg') or ''}, voorzien op "
+        f"{weekday_nl_filter(m['datum'])} {m['datum']} om {m['aanvangsuur']}, te verplaatsen naar "
+        f"{weekday_nl_filter(new_match['datum'])} {new_match['datum']} om {new_match['aanvangsuur']} "
+        f"in {m.get('sporthal') or BELVOC_SPORTHAL}.\n\n"
+        "Laat ons weten of dit voor u past. Bij akkoord dienen wij de verplaatsing nog formeel aan te vragen "
+        "bij de federatie.\n\nMet sportieve groeten,\nVC Belvoc Belsele"
+    )
+
+
+def _move_suggestions(future, schedule_ctx, conflict, settings, today):
+    """For every match of `conflict` return move options (home matches) or an advisory
+    note (other matches). Options are verified by re-running the detectors on the
+    affected days with the match moved."""
+    results = []
+    include_players = conflict['type'] == 'player_persons'
+    for m in conflict['matches']:
+        info = {'match': m, 'movable': False, 'clean': [], 'with_side_effects': [], 'evaluated': 0}
+        results.append(info)
+        if _with_travel(m, schedule_ctx['estimates'])['travel_status'] != 'home':
+            continue
+        info['movable'] = True
+        ref = _match_ref(m)
+        original = next((x for x in future if _match_ref(x) == ref
+                         and x.get('datum') == m.get('datum') and x.get('aanvangsuur') == m.get('aanvangsuur')), None)
+        if original is None:
+            continue
+        original_day = _parse_datum(m['datum'])
+        original_kickoff = _kickoff_of(original)
+        base_cache = {}
+        options = []
+        for kickoff in _candidate_kickoffs(original, settings, today):
+            moved = _shifted_match(original, kickoff)
+            dates = set()
+            for day in (original_day, kickoff.date()):
+                dates.update((day + timedelta(days=d)).strftime("%d/%m/%Y") for d in (-1, 0, 1))
+            dates_key = frozenset(dates)
+            if dates_key not in base_cache:
+                base_cache[dates_key] = _evaluate_window(future, schedule_ctx, dates, ref, m.get('reeks'),
+                                                         include_players)
+            base = base_cache[dates_key]
+            rest = [x for x in future if x is not original]
+            evaluated = _evaluate_window(rest + [moved], schedule_ctx, dates, ref, m.get('reeks'),
+                                         include_players)
+            info['evaluated'] += 1
+            status = _target_status(conflict, evaluated)
+            if status == 'unchanged':
+                continue
+            base_idents = {(c['key'], involved) for c, involved in base}
+            cand_idents = {(c['key'], involved) for c, involved in evaluated}
+            introduced = [c['title'] for c, involved in evaluated
+                          if involved and (c['key'], True) not in base_idents]
+            also_fixed = [c['title'] for c, involved in base
+                          if involved and c['key'] != conflict['key'] and (c['key'], True) not in cand_idents]
+            options.append({
+                'status': status,
+                'datum': moved['datum'],
+                'aanvangsuur': moved['aanvangsuur'],
+                'shift_days': (kickoff.date() - original_day).days,
+                'shift_minutes': (kickoff.hour * 60 + kickoff.minute) - (original_kickoff.hour * 60 + original_kickoff.minute),
+                'introduced': introduced,
+                'also_fixed': also_fixed,
+                'message': _move_message(m, moved),
+            })
+        options.sort(key=lambda o: (_MOVE_STATUS_RANK[o['status']], len(o['introduced']),
+                                    abs(o['shift_days']), abs(o['shift_minutes'])))
+        info['clean'] = [o for o in options if not o['introduced']][:MOVE_MAX_CLEAN_OPTIONS]
+        info['with_side_effects'] = [o for o in options if o['introduced']][:MOVE_MAX_SIDE_EFFECT_OPTIONS]
+    return results
+
+
+@app.route("/settings/move-suggestions", methods=["GET", "POST"])
+@login_required
+def move_suggestions_settings():
+    if not can_view_all():
+        return "Forbidden", 403
+    db = get_db()
+    if request.method == "POST":
+        settings, error = _parse_move_settings_form(request.form)
+        if error:
+            flash(error, "error")
+            return redirect(url_for("move_suggestions_settings"))
+        db.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (MOVE_SETTINGS_KEY, json.dumps(settings))
+        )
+        db.commit()
+        flash("Instellingen opgeslagen.", "success")
+        return redirect(url_for("move_suggestions_settings"))
+    settings = _load_move_settings(db)
+    return render_template("move_suggestions_settings.html", settings=settings,
+                           weekday_names=["Maandag", "Dinsdag", "Woensdag", "Donderdag",
+                                          "Vrijdag", "Zaterdag", "Zondag"],
+                           step=MOVE_STEP_MINUTES)
+
+
+@app.route("/conflicts/suggestions")
+@login_required
+def conflicts_suggestions():
+    if not can_view_all():
+        return "Forbidden", 403
+    key = request.args.get("key", "").strip()
+    if len(key) > 500 or not _CONFLICT_KEY_RE.match(key):
+        abort(400)
+    db = get_db()
+    ctx = _compute_conflicts(db, request.args.get("season_id", type=int),
+                             request.args.getlist("compare_teams"),
+                             request.args.get("include_players") == "1")
+    conflict = next((c for c in _all_conflicts(ctx) if c["key"] == key), None)
+    if conflict is None or ctx["schedule"] is None:
+        abort(404)
+    settings = _load_move_settings(db)
+    suggestions = _move_suggestions(ctx["schedule"]["future"], ctx["schedule"]["ctx"], conflict,
+                                    settings, datetime.now().date())
+    view = request.args.get("view", "sporthal")
+    if view not in _CONFLICT_VIEWS:
+        view = "sporthal"
+    back_args = {"season_id": ctx["selected_season_id"], "_anchor": conflict["anchor"]}
+    for flag in ("show_resolved", "include_players"):
+        if request.args.get(flag) == "1":
+            back_args[flag] = "1"
+    if ctx["compare_teams"]:
+        back_args["compare_teams"] = ctx["compare_teams"]
+    return render_template("conflict_suggestions.html", conflict=conflict, suggestions=suggestions,
+                           settings=settings, step=MOVE_STEP_MINUTES,
+                           back_url=url_for("conflicts_" + view, **back_args))
 
 
 # ── initialise db on startup (runs under both `python app.py` and WSGI) ───────

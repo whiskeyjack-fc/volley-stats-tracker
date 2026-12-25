@@ -7,8 +7,85 @@
   {% else %}{{ m.travel_minutes }} min{% endif %}
 {%- endmacro %}
 {% block title %}{% if conflict_view == 'sporthal' %}Sporthalconflicten{% elif conflict_view == 'teamoverlap' %}Teamoverlap{% else %}Persoonlijke conflicten{% endif %} — VolleyStats{% endblock %}
-{% macro team_card(rows, icon, count_text, schedule=false) -%}
-    <div class="card conflict-card">
+{% macro state_inputs() -%}
+  {% if show_resolved %}<input type="hidden" name="show_resolved" value="1">{% endif %}
+  {% if include_players %}<input type="hidden" name="include_players" value="1">{% endif %}
+{%- endmacro %}
+{% macro resolution_panel(c) -%}
+  {% set r = c.resolution %}
+  <div class="conflict-resolution">
+    <div class="conflict-resolution-head">
+      <span class="status-badge status-{{ r.status if r else 'open' }}">{{ status_labels[r.status] if r else status_labels['open'] }}</span>
+      {% if r and r.changed %}<span class="status-badge status-changed" title="De wedstrijden van dit conflict zijn gewijzigd sinds de laatste beoordeling">Gewijzigd sinds beoordeling</span>{% endif %}
+      {% if r %}<span class="conflict-resolution-meta">{% if can_view_all() %}{{ r.updated_by }} · {% endif %}{{ r.updated_at | fmt_datetime }}</span>{% endif %}
+    </div>
+    {% if r and r.comment %}<p class="conflict-resolution-comment">{{ r.comment }}</p>{% endif %}
+    {% if can_view_all() %}
+    <form method="post" action="{{ url_for('conflicts_resolution') }}" class="conflict-resolution-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="conflict_key" value="{{ c.key }}">
+      <input type="hidden" name="season_id" value="{{ selected_season_id or '' }}">
+      <input type="hidden" name="view" value="{{ conflict_view }}">
+      {{ state_inputs() }}
+      {% for t in compare_teams %}<input type="hidden" name="compare_teams" value="{{ t }}">{% endfor %}
+      <select name="status" class="filter-select" aria-label="Status">
+        {% for code, label in conflict_statuses %}
+        <option value="{{ code }}" {% if (r.status if r else 'open') == code %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <textarea name="comment" class="conflict-resolution-input" rows="2" maxlength="2000" placeholder="Opmerking…" aria-label="Opmerking">{{ r.comment if r else '' }}</textarea>
+      <button type="submit" class="btn btn-sm btn-primary">Opslaan</button>
+      {% if c.fingerprint is defined %}<a class="btn btn-sm btn-outline" href="{{ url_for('conflicts_suggestions', key=c.key, view=conflict_view, **view_args) }}">Verplaatsingsopties</a>{% endif %}
+    </form>
+    {% endif %}
+    {% if c.history %}
+    <details class="conflict-history">
+      <summary>Historiek ({{ c.history | length }})</summary>
+      <ul>
+        {% for h in c.history %}
+        <li>
+          {{ h.changed_at | fmt_datetime }} · {% if can_view_all() %}{{ h.changed_by }} · {% endif %}
+          {{ status_labels.get(h.old_status, '—') if h.old_status else '—' }} → {{ status_labels.get(h.new_status, 'verwijderd') if h.new_status else 'verwijderd' }}
+          {% if h.comment %}<span class="conflict-resolution-meta">— {{ h.comment }}</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+  </div>
+{%- endmacro %}
+{% macro vanished_section(items) -%}
+  {% if items %}
+  <details class="conflict-vanished" style="margin-top:1.5rem">
+    <summary class="chart-title">Verdwenen / opgelost <span class="count-badge badge-green">{{ items | length }}</span></summary>
+    <p class="conflict-resolution-meta" style="margin:.5rem 0">Eerder beoordeelde conflicten die niet meer voorkomen in de wedstrijdkalender, bv. omdat een wedstrijd verplaatst werd.</p>
+    {% for v in items %}
+    <div class="card conflict-card" id="{{ v.anchor }}">
+      <div class="conflict-date-header">{{ v.snapshot.title }}</div>
+      <ul class="conflict-vanished-matches">
+        {% for m in v.snapshot.matches %}
+        <li><span class="reeks-badge">{{ m.reeks }}</span> {{ m.thuisploeg }} – {{ m.bezoekersploeg }} · {{ m.datum }} {{ m.aanvangsuur }}</li>
+        {% endfor %}
+      </ul>
+      {{ resolution_panel({'key': v.conflict_key, 'resolution': {'status': v.status, 'comment': v.comment, 'updated_by': v.updated_by, 'updated_at': v.updated_at, 'changed': false}, 'history': v.history}) }}
+      {% if can_view_all() %}
+      <form method="post" action="{{ url_for('conflicts_resolution') }}" class="conflict-resolution-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="conflict_key" value="{{ v.conflict_key }}">
+        <input type="hidden" name="action" value="delete">
+        <input type="hidden" name="season_id" value="{{ selected_season_id or '' }}">
+        <input type="hidden" name="view" value="{{ conflict_view }}">
+        {{ state_inputs() }}
+        <button type="submit" class="btn btn-sm btn-outline" onclick="return confirm('Beoordeling verwijderen?')">Beoordeling verwijderen</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </details>
+  {% endif %}
+{%- endmacro %}
+{% macro team_card(rows, icon, count_text, schedule=false, conflict=none) -%}
+    <div class="card conflict-card" {% if conflict %}id="{{ conflict.anchor }}"{% endif %}>
       <div class="conflict-date-header">
         <span class="conflict-date-icon">{{ icon }}</span>
         {{ rows[0].datum | weekday_nl }} {{ rows[0].datum }}
@@ -16,6 +93,12 @@
       </div>
       {% set ns = namespace(tl=[]) %}
       {% for m in rows %}{% set ns.tl = ns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg, 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
+      {% if conflict and conflict.shared_players %}
+      <details class="conflict-shared">
+        <summary>{{ conflict.shared_players | length }} gedeelde speler{{ 's' if conflict.shared_players | length != 1 else '' }}</summary>
+        <p>{{ conflict.shared_players | join(', ') }}</p>
+      </details>
+      {% endif %}
       <div class="conflict-timeline" data-matches='{{ ns.tl | tojson }}'></div>
       <div class="conflict-table-toggle">
         <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
@@ -57,6 +140,7 @@
           </tbody>
         </table>
       </div>
+      {% if conflict %}{{ resolution_panel(conflict) }}{% endif %}
     </div>
 {%- endmacro %}
 {% block content %}
@@ -64,6 +148,7 @@
 
 {# ── Control bar ── #}
 <form method="get" action="{{ url_for('conflicts_' ~ conflict_view) }}" class="filter-bar">
+  {{ state_inputs() }}
   {% call filter_select("season_id", "— Seizoen —") %}
     {% for s in seasons %}
     <option value="{{ s.id }}" {% if s.id == selected_season_id %}selected{% endif %}>{{ s.name }}</option>
@@ -86,6 +171,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="season_id" value="{{ selected_season_id or '' }}">
     <input type="hidden" name="view" value="{{ conflict_view }}">
+    {{ state_inputs() }}
     <button type="submit" class="btn btn-sm btn-primary">↻ Data vernieuwen</button>
   </form>
   <button type="button" id="btn-print-export" class="btn btn-sm btn-outline">🖨 Afdrukken / PDF</button>
@@ -105,6 +191,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="season_id" value="{{ selected_season_id or '' }}">
       <input type="hidden" name="view" value="{{ conflict_view }}">
+      {{ state_inputs() }}
       <input type="file" name="xml_file" accept=".xml,text/xml,application/xml" required style="font-size:.85rem">
       <button type="submit" class="btn btn-sm btn-primary">Uploaden</button>
     </form>
@@ -117,6 +204,10 @@
   {% endfor %}
 {% endwith %}
 
+{% if cache_outdated %}
+<div class="flash flash-warning">De opgeslagen wedstrijddata bevat nog geen wedstrijdnummers. Klik op <strong>↻ Data vernieuwen</strong> vóór je statussen vastlegt, anders raken die los van de conflicten wanneer de data later wordt vernieuwd.</div>
+{% endif %}
+
 {% if no_cache %}
 {# ── No-cache notice ── #}
 <div class="card" style="text-align:center;padding:2rem 1rem;color:var(--muted)">
@@ -126,11 +217,20 @@
 {% else %}
 
 {# ── Section jump nav ── #}
+{% set nav_args = {'season_id': selected_season_id, 'show_resolved': 1 if show_resolved else None, 'include_players': 1 if include_players else None} %}
 <nav class="conflict-jump-nav">
-  <a href="{{ url_for('conflicts_sporthal', season_id=selected_season_id) }}" class="conflict-jump-link {% if conflict_view == 'sporthal' %}conflict-jump-active{% endif %}">Sporthalconflicten <span class="count-badge {% if sporthal_conflicts %}badge-red{% else %}badge-green{% endif %}">{{ sporthal_conflicts | length }}</span></a>
-  <a href="{{ url_for('conflicts_teamoverlap', season_id=selected_season_id) }}" class="conflict-jump-link {% if conflict_view == 'teamoverlap' %}conflict-jump-active{% endif %}">Teamoverlap <span class="count-badge {% if team_overlaps %}badge-red{% else %}badge-green{% endif %}">{{ team_overlaps | length }}</span></a>
-  <a href="{{ url_for('conflicts_persons', season_id=selected_season_id) }}" class="conflict-jump-link {% if conflict_view == 'persons' %}conflict-jump-active{% endif %}">Persoonlijke conflicten <span class="count-badge {% if person_conflicts %}badge-red{% else %}badge-green{% endif %}">{{ person_conflicts | length }}</span></a>
+  <a href="{{ url_for('conflicts_sporthal', **nav_args) }}" class="conflict-jump-link {% if conflict_view == 'sporthal' %}conflict-jump-active{% endif %}">Sporthalconflicten <span class="count-badge {% if open_counts.sporthal %}badge-red{% else %}badge-green{% endif %}">{{ open_counts.sporthal }}</span></a>
+  <a href="{{ url_for('conflicts_teamoverlap', **nav_args) }}" class="conflict-jump-link {% if conflict_view == 'teamoverlap' %}conflict-jump-active{% endif %}">Teamoverlap <span class="count-badge {% if open_counts.teamoverlap %}badge-red{% else %}badge-green{% endif %}">{{ open_counts.teamoverlap }}</span></a>
+  <a href="{{ url_for('conflicts_persons', **nav_args) }}" class="conflict-jump-link {% if conflict_view == 'persons' %}conflict-jump-active{% endif %}">Persoonlijke conflicten <span class="count-badge {% if open_counts.persons %}badge-red{% else %}badge-green{% endif %}">{{ open_counts.persons }}</span></a>
 </nav>
+
+<div class="conflict-resolved-toggle">
+  {% if show_resolved %}
+  <a class="set-chip active" href="{{ url_for('conflicts_' ~ conflict_view, **dict(view_args, show_resolved=None)) }}">Afgehandelde conflicten verbergen</a>
+  {% else %}
+  <a class="set-chip" href="{{ url_for('conflicts_' ~ conflict_view, **dict(view_args, show_resolved=1)) }}">Toon afgehandelde{% if hidden_resolved %} ({{ hidden_resolved }} verborgen){% endif %}</a>
+  {% endif %}
+</div>
 
 {% if conflict_view in ('teamoverlap', 'persons') %}
 <div class="card">
@@ -164,7 +264,7 @@
 
   {% if sporthal_conflicts %}
     {% for group in sporthal_conflicts %}
-    <div class="card conflict-card">
+    <div class="card conflict-card" id="{{ group.anchor }}">
       <div class="conflict-date-header">
         <span class="conflict-date-icon">📅</span>
         {{ group.matches[0].datum | weekday_nl }} {{ group.matches[0].datum }}
@@ -205,6 +305,7 @@
           </tbody>
         </table>
       </div>
+      {{ resolution_panel(group) }}
     </div>
     {% endfor %}
   {% else %}
@@ -220,7 +321,7 @@
 
   {% if sporthal_warnings %}
     {% for group in sporthal_warnings %}
-    <div class="card conflict-card conflict-card-warning">
+    <div class="card conflict-card conflict-card-warning" id="{{ group.anchor }}">
       <div class="conflict-date-header">
         <span class="conflict-date-icon">⚠️</span>
         {{ group.matches[0].datum | weekday_nl }} {{ group.matches[0].datum }}
@@ -261,11 +362,13 @@
           </tbody>
         </table>
       </div>
+      {{ resolution_panel(group) }}
     </div>
     {% endfor %}
   {% else %}
   <p class="empty-state">Geen waarschuwingen gevonden.</p>
   {% endif %}
+  {{ vanished_section(vanished) }}
 </section>
 {% endif %}{# end sporthal view #}
 
@@ -273,11 +376,26 @@
 {% if conflict_view == 'teamoverlap' %}
 <section id="section-teamoverlap" style="margin-bottom:2rem">
   <h2 class="chart-title" style="display:flex;align-items:center;gap:.5rem">
-    Teamoverlap
-    <span class="count-badge {% if team_overlaps %}badge-red{% else %}badge-green{% endif %}">
+    Teams met gedeelde spelers
+    <span class="count-badge {% if open_counts.teamoverlap %}badge-red{% else %}badge-green{% endif %}">
       {{ team_overlaps | length }}
     </span>
   </h2>
+  <p style="font-size:0.85rem;color:var(--muted);margin:.25rem 0 .75rem">
+    Wedstrijden van teams die minstens één speler delen (op basis van de teamrosters van het seizoen) en die
+    overlappen, reistijd inbegrepen. Niet elke gedeelde speler speelt in elke wedstrijd mee: beoordeel het conflict
+    en leg de status vast.
+  </p>
+  {% if team_overlaps %}
+    {% for group in team_overlaps %}
+      {{ team_card(group.matches, '🏐', group.matches | length ~ ' team' ~ ('overlap' if group.matches | length == 2 else 's overlappen'), conflict=group) }}
+    {% endfor %}
+  {% else %}
+  <p class="empty-state">Geen overlap gevonden tussen teams met gedeelde spelers.</p>
+  {% endif %}
+  {{ vanished_section(vanished) }}
+
+  <h2 class="chart-title" style="margin-top:2rem">Teams handmatig vergelijken</h2>
   <p style="font-size:0.85rem;color:var(--muted);margin:.25rem 0 .75rem">
     Dagen waarop 2 of meer geselecteerde Belvoc-teams gelijktijdig spelen. Nuttig voor transport- en logistieke planning.
     Bij 1 geselecteerd team zie je al zijn wedstrijden; voeg een tweede team toe om de overlap te zien.
@@ -286,6 +404,7 @@
   {% if available_teams %}
   <form method="get" action="{{ url_for('conflicts_teamoverlap') }}" class="card team-picker-form">
     <input type="hidden" name="season_id" value="{{ selected_season_id or '' }}">
+    {{ state_inputs() }}
     <div class="team-picker-label">Teams vergelijken:</div>
     <div class="team-picker-checks">
       {% for team in available_teams %}
@@ -321,8 +440,8 @@
     {% else %}
     <p class="empty-state">Geen toekomstige wedstrijden gevonden voor dit team.</p>
     {% endfor %}
-  {% elif team_overlaps %}
-    {% for group in team_overlaps %}
+  {% elif adhoc_overlaps %}
+    {% for group in adhoc_overlaps %}
       {{ team_card(group, '🏐', group | length ~ ' team' ~ ('overlap' if group | length == 2 else 's overlappen')) }}
     {% endfor %}
   {% elif compare_teams | length >= 2 %}
@@ -336,10 +455,19 @@
 <section id="section-persons">
   <h2 class="chart-title" style="display:flex;align-items:center;gap:.5rem">
     Persoonlijke conflicten
-    <span class="count-badge {% if person_conflicts %}badge-red{% else %}badge-green{% endif %}">
+    <span class="count-badge {% if open_counts.persons %}badge-red{% else %}badge-green{% endif %}">
       {{ person_conflicts | length }}
     </span>
   </h2>
+  <p style="font-size:0.85rem;color:var(--muted);margin:.25rem 0 .75rem">
+    Trainers en coaches die in overlappende wedstrijden moeten zijn, inclusief wedstrijden van teams waar ze zelf speler zijn.
+    {% if include_players %}
+    Spelers die in meerdere teamrosters staan zijn ook meegerekend.
+    <a href="{{ url_for('conflicts_persons', **dict(view_args, include_players=None)) }}">Alleen trainers tonen</a>
+    {% else %}
+    <a href="{{ url_for('conflicts_persons', **dict(view_args, include_players=1)) }}">Toon ook spelers</a>
+    {% endif %}
+  </p>
 
   {% if person_conflicts %}
     {% for person_name, groups in person_conflicts.items() %}
@@ -349,10 +477,10 @@
         {{ person_name }}
       </div>
       {% for group in groups %}
-      {% set datum = group[0].datum %}
-      <div class="conflict-date-sub">{{ datum | weekday_nl }} {{ datum }}</div>
+      {% set datum = group.matches[0].datum %}
+      <div class="conflict-date-sub" id="{{ group.anchor }}">{{ datum | weekday_nl }} {{ datum }}</div>
       {% set pns = namespace(tl=[]) %}
-      {% for m in group %}{% set pns.tl = pns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'rol': (m.involvement or ''), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg, 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
+      {% for m in group.matches %}{% set pns.tl = pns.tl + [{'datum': m.datum, 'aanvangsuur': m.aanvangsuur, 'start': m.start, 'einde': m.einde, 'reeks': m.reeks, 'ploeg': (m.ploeg or m.thuisploeg), 'rol': (m.involvement or ''), 'thuisploeg': m.thuisploeg, 'bezoekersploeg': m.bezoekersploeg, 'travel_minutes': m.travel_minutes, 'travel_status': m.travel_status}] %}{% endfor %}
       <div class="conflict-timeline" data-matches='{{ pns.tl | tojson }}'></div>
       <div class="conflict-table-toggle">
         <button type="button" class="btn btn-sm btn-outline conflict-toggle-btn" aria-expanded="false">Tabel tonen</button>
@@ -372,7 +500,7 @@
             </tr>
           </thead>
           <tbody>
-            {% for m in group %}
+            {% for m in group.matches %}
             {% set overlap_pct = m.overlap_duration.split('(')[1].split('%')[0] | int if m.overlap_duration and '(' in m.overlap_duration else 0 %}
             <tr>
               <td class="col-role">
@@ -398,12 +526,14 @@
           </tbody>
         </table>
       </div>
+      {{ resolution_panel(group) }}
       {% endfor %}
     </div>
     {% endfor %}
   {% else %}
   <p class="empty-state">Geen conflicten gevonden.</p>
   {% endif %}
+  {{ vanished_section(vanished) }}
 </section>
 {% endif %}{# end persons view #}
 
@@ -461,6 +591,52 @@
 .flash-error { background: color-mix(in srgb, var(--red) 15%, var(--surface)); border: 1px solid var(--red); color: var(--fg); }
 .flash-success { background: color-mix(in srgb, var(--green) 15%, var(--surface)); border: 1px solid var(--green); color: var(--fg); }
 .empty-state { color: var(--muted); font-size: 0.9rem; padding: .75rem 0; }
+.flash-warning { background: color-mix(in srgb, var(--yellow) 15%, var(--surface)); border: 1px solid var(--yellow); color: var(--fg); }
+
+/* ── Conflict resolution (status + comment) ── */
+.conflict-resolved-toggle { margin-bottom: 1rem; }
+.conflict-resolution {
+  padding: .75rem 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+.conflict-resolution-head { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.conflict-resolution-meta { color: var(--muted); font-size: 0.78rem; }
+.conflict-resolution-comment { margin: .5rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conflict-resolution-form { display: flex; align-items: flex-start; flex-wrap: wrap; gap: .5rem; margin: .6rem 0 0; }
+.conflict-resolution-input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  padding: .35rem .5rem;
+  background: var(--surface2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  resize: vertical;
+}
+.conflict-resolution-input:focus { outline: none; border-color: var(--accent); }
+.status-badge {
+  display: inline-block;
+  padding: .15em .6em;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--muted);
+}
+.status-ok, .status-no_action, .status-moved { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); background: color-mix(in srgb, var(--green) 15%, transparent); }
+.status-consider_moving, .status-waiting_opponent, .status-changed { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 40%, transparent); background: color-mix(in srgb, var(--yellow) 15%, transparent); }
+.status-open { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent); background: color-mix(in srgb, var(--red) 15%, transparent); }
+.conflict-history { margin-top: .5rem; }
+.conflict-history summary { cursor: pointer; color: var(--muted); font-size: 0.78rem; }
+.conflict-history ul { margin: .35rem 0 0; padding-left: 1.1rem; font-size: 0.78rem; }
+.conflict-shared { padding: .5rem 1rem 0; font-size: 0.82rem; }
+.conflict-shared summary { cursor: pointer; color: var(--muted); }
+.conflict-shared p { margin: .35rem 0 0; overflow-wrap: anywhere; }
+.conflict-vanished > summary { cursor: pointer; display: flex; align-items: center; gap: .5rem; }
+.conflict-vanished-matches { margin: 0; padding: .5rem 1rem .5rem 2rem; font-size: 0.82rem; }
 
 /* ── Conflict card structure ── */
 .conflict-card {
@@ -618,7 +794,8 @@
   .filter-bar, #btn-print-export,
   form[action*="refresh"], form[action*="upload"],
   .upload-xml-details, .conflict-jump-nav,
-  .fetched-badge, .flash, .conflict-table-toggle { display: none !important; }
+  .fetched-badge, .flash, .conflict-table-toggle,
+  .conflict-resolution-form, .conflict-history, .conflict-resolved-toggle, .conflict-vanished { display: none !important; }
 
   /* Keep table hidden/visible state as set by the user */
   .conflict-table-wrap[hidden] { display: none !important; }

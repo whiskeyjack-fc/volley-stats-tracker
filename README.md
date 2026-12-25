@@ -39,8 +39,10 @@ A web-based Flask/SQLite application for volleyball clubs. Beyond live match tra
 ### Reports & Conflict Detection
 - **Duplicate shirt-number report** (`/reports/duplicate-numbers`) — flags teams where the same jersey number is assigned to 2+ different players, with CSV export
 - **Sporthal conflicts** (`/conflicts/sporthal`) — detects double-booked venues, downgrading warmup-only overlaps to warnings
-- **Team overlap** (`/conflicts/teamoverlap`) — overlapping schedules across selected teams, including estimated travel before and after away matches; selecting a single team lists all its future matches per day
-- **Person conflicts** (`/conflicts/persons`) — overlapping coach and player commitments, including estimated travel
+- **Team overlap** (`/conflicts/teamoverlap`) — automatically lists overlapping matches of teams that share rostered players (the shared players are named), including estimated travel before and after away matches. A manual team picker remains for ad-hoc comparisons; selecting a single team lists all its future matches per day
+- **Person conflicts** (`/conflicts/persons`) — overlapping coach commitments (including matches of teams where the coach is a player), including estimated travel; "Toon ook spelers" expands the view to players on 2+ team rosters
+- **Conflict status & comments** — coordinators/admins give each conflict a status (Open, OK, Geen actie nodig, Overweeg verplaatsing, Wacht op tegenpartij, Verplaatst) and a comment; trainers see them read-only. Conflicts are still computed on the fly: a status is attached to a stable key built from the federation match numbers, every change is logged (who/when/old → new), a conflict whose matches changed since review is flagged, and resolved conflicts are hidden unless "Toon afgehandelde" is chosen. Conflicts that disappeared (e.g. after a match was moved) are listed under "Verdwenen / opgelost". After deploying, use **Data vernieuwen** once so the cached schedule contains the match numbers.
+- **Move suggestions** (`/conflicts/suggestions`, settings at `/settings/move-suggestions`) — advisory what-if proposals for moving a conflicting **home** match (same-day time shifts and other allowed days), verified against hall occupancy, shared-player team overlaps and coach conflicts, with a draft message for the opponent. Away matches get no proposals. It does not know about other hall use, referees, federation move rules or opponent consent.
 - **Travel estimates** (`/settings/travel-times`) — coordinators/admins maintain one-way times between the home hall and away venues; missing estimates use a flagged 30-minute default. This conservative model does not calculate direct travel between away venues.
 - Match schedules are sourced from a federation (Volleyadmin2) XML feed, refreshable on demand or via manual XML upload
 - Conflict timelines show the opponent (`vs` home / `@` away) inside the match bar, with the full name in the tooltip
@@ -88,7 +90,9 @@ PlayerStats/
 │   ├── training_groups.html / training_group_form.html / training_group_detail.html
 │   ├── kit_list.html / kit_detail.html / kit_form.html / kit_import.html / kit_log.html
 │   ├── report_duplicate_numbers.html   # Duplicate shirt-number report
-│   ├── conflicts.html                  # Sporthal / team-overlap / person conflict tabs
+│   ├── conflicts.html                  # Sporthal / team-overlap / person conflict tabs with status + comments
+│   ├── conflict_suggestions.html       # Advisory move options for a conflict (home matches)
+│   ├── move_suggestions_settings.html  # Kickoff window, allowed days and blocked dates for move options
 │   ├── travel_times_settings.html      # Venue travel-time settings
 │   └── admin_users.html                # Admin panel — user list and role management
 ├── static/
@@ -274,6 +278,9 @@ You can also trigger the Action manually from the **Actions** tab using **Run wo
 | `kit_items` | Equipment inventory (model, type, size, number, status, condition, assignment) |
 | `kit_log` | Equipment action history (assigned/removed/maintenance) |
 | `federation_match_cache` | Cached federation (Volleyadmin2) match-schedule XML, used by conflict detection |
+| `conflict_resolutions` | Current status + comment per computed conflict, keyed by a stable conflict key |
+| `conflict_resolution_log` | Append-only history of every conflict status/comment change |
+| `app_settings` | Key/value settings (currently the move-suggestion search settings) |
 
 ## Dependencies
 

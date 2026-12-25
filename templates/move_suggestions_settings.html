@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Verplaatsingsinstellingen — VolleyStats{% endblock %}
+{% block content %}
+<h1>Verplaatsingsinstellingen</h1>
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}
+  <div class="travel-settings-message travel-settings-message-{{ category }}" role="status">{{ message }}</div>
+  {% endfor %}
+{% endwith %}
+<form method="post" class="card move-settings-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <p>Deze instellingen bepalen welke alternatieven worden voorgesteld bij een conflict
+    (enkel thuiswedstrijden, in stappen van {{ step }} minuten).</p>
+  <div class="move-settings-grid">
+    <label>Vroegste aanvang
+      <input type="time" name="earliest" value="{{ settings.earliest }}" required>
+    </label>
+    <label>Laatste aanvang
+      <input type="time" name="latest" value="{{ settings.latest }}" required>
+    </label>
+    <label>Maximale verschuiving (dagen)
+      <input type="number" name="max_days" min="0" max="60" step="1" value="{{ settings.max_days }}" required>
+    </label>
+    <label>Minimale termijn voor een andere dag (dagen)
+      <input type="number" name="min_lead_days" min="0" max="365" step="1" value="{{ settings.min_lead_days }}" required>
+    </label>
+    <label>Laatste speeldatum (optioneel)
+      <input type="date" name="latest_date" value="{{ settings.latest_date }}">
+    </label>
+  </div>
+  <fieldset class="move-settings-days">
+    <legend>Toegelaten dagen bij verplaatsing naar een andere dag</legend>
+    {% for name in weekday_names %}
+    <label><input type="checkbox" name="weekdays" value="{{ loop.index0 }}" {% if loop.index0 in settings.weekdays %}checked{% endif %}> {{ name }}</label>
+    {% endfor %}
+  </fieldset>
+  <label class="move-settings-blocked">Geblokkeerde datums (één per lijn, JJJJ-MM-DD, optioneel gevolgd door een opmerking)
+    <textarea name="blocked_dates" rows="6" placeholder="2026-12-25 Kerstmis">{{ settings.blocked_dates | join('\n') }}</textarea>
+  </label>
+  <button type="submit" class="btn btn-sm btn-primary">Opslaan</button>
+</form>
+<style>
+.move-settings-form { padding: 1rem; }
+.move-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+.move-settings-form label { display: flex; flex-direction: column; gap: .25rem; font-size: 0.85rem; }
+.move-settings-form input[type="time"], .move-settings-form input[type="number"], .move-settings-form input[type="date"], .move-settings-form textarea {
+  padding: .35rem .5rem; background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius); font: inherit;
+}
+.move-settings-days { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; border: 1px solid var(--border); border-radius: var(--radius); margin: 0 0 1rem; padding: .5rem .75rem; }
+.move-settings-days label { flex-direction: row; align-items: center; gap: .35rem; }
+.move-settings-blocked { margin-bottom: 1rem; }
+</style>
+{% endblock %}

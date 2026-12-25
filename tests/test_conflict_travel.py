@@ -2,6 +2,7 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timedelta
+from urllib.parse import urlencode
 
 import pytest
 
@@ -117,6 +118,16 @@ def client_db(monkeypatch):
         CREATE TABLE club_teams (id INTEGER PRIMARY KEY, name TEXT, short_name TEXT, federation_reeks TEXT);
         CREATE TABLE club_team_players (team_id INTEGER, profile_id INTEGER, season_id INTEGER, roles TEXT);
         CREATE TABLE player_profiles (id INTEGER, first_name TEXT, last_name TEXT);
+        CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE conflict_resolutions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, conflict_key TEXT NOT NULL UNIQUE,
+            conflict_type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+            comment TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL, snapshot_json TEXT NOT NULL,
+            updated_by TEXT NOT NULL, updated_at TEXT NOT NULL, season_id INTEGER);
+        CREATE TABLE conflict_resolution_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, conflict_key TEXT NOT NULL, old_status TEXT,
+            new_status TEXT, comment TEXT NOT NULL DEFAULT '', changed_by TEXT NOT NULL,
+            changed_at TEXT NOT NULL);
         INSERT INTO seasons VALUES (1, '2030', 1);
         INSERT INTO club_teams VALUES (1, 'VC Belvoc BELSELE A', 'A', 'A'),
                                       (2, 'VC Belvoc BELSELE B', 'B', 'B');
@@ -126,6 +137,7 @@ def client_db(monkeypatch):
     matches = [match("01/01/2030 10:00", "A", True),
                match("01/01/2030 13:15", "B")]
     matches[1]["thuisploeg"] = matches[1]["ploeg"] = "VC Belvoc BELSELE B"
+    matches[0]["nr"], matches[1]["nr"] = "A-0001", "B-0001"
     db.execute("INSERT INTO federation_match_cache VALUES (1, ?, ?)",
                ("2030-01-01", json.dumps(matches)))
     monkeypatch.setattr(tracker, "get_db", lambda: db)
@@ -196,3 +208,212 @@ def test_team_route_shows_travel_and_missing_estimate_without_conflicts(client_d
     assert "30 min (standaard)" in person
     assert "15 min" in person
     assert '"thuisploeg": "Other"' in person
+
+
+def hall_matches(*times):
+    return [{**match(f"01/01/2030 {t}", "R" + str(i)), "nr": f"R{i}-0001"} for i, t in enumerate(times)]
+
+
+def test_match_refs_and_conflict_keys_are_stable():
+    assert tracker._match_ref({"nr": "OHP1-0007"}) == "OHP1-0007"
+    no_nr = match("01/01/2030 10:00", "A")
+    assert tracker._match_ref(no_nr) == tracker._match_ref({**no_nr, "aanvangsuur": "11:00"})
+    assert tracker._match_ref(no_nr) != tracker._match_ref({**no_nr, "reeks": "B"})
+
+    rows = hall_matches("10:00", "10:00", "10:00")
+    group = tracker._detect_sporthal_conflicts([dict(m) for m in rows])[0]
+    conflict = tracker._sporthal_conflict(group)
+    assert conflict["key"] == "sporthal|2030-01-01"
+    assert tracker._CONFLICT_KEY_RE.match(conflict["key"])
+    shuffled = tracker._sporthal_conflict({**group, "matches": list(reversed(group["matches"]))})
+    assert shuffled["fingerprint"] == conflict["fingerprint"]
+    moved = [dict(m) for m in rows]
+    moved[0]["aanvangsuur"] = "10:30"
+    assert tracker._conflict_fingerprint(moved) != conflict["fingerprint"]
+
+
+def test_resolution_workflow(client_db):
+    client, db, user = client_db
+    path = "/conflicts/persons?season_id=1"
+    page = client.get(path).get_data(as_text=True)
+    key = re.search(r'name="conflict_key" value="([^"]+)"', page).group(1)
+    token = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+    assert key.startswith("person|1|")
+    form = {"csrf_token": token, "conflict_key": key, "season_id": "1", "view": "persons",
+            "status": "ok", "comment": "  Coach rijdt zelf  "}
+    post = "/conflicts/resolution"
+
+    user.role = "trainer"
+    assert client.post(post, data=form).status_code == 403
+    user.role = "coordinator"
+    for bad in ({"status": "nope"}, {"conflict_key": "persons;drop"}, {"comment": "x" * 2001}):
+        assert client.post(post, data={**form, **bad}).status_code == 400
+    assert client.post(post, data={**form, "conflict_key": "person|99|zzz"}).status_code == 302
+    assert db.execute("SELECT COUNT(*) FROM conflict_resolutions").fetchone()[0] == 0
+
+    assert client.post(post, data=form).status_code == 302
+    row = db.execute("SELECT status, comment, updated_by FROM conflict_resolutions").fetchone()
+    assert tuple(row) == ("ok", "Coach rijdt zelf", "coordinator@example.test")
+    log = db.execute("SELECT old_status, new_status FROM conflict_resolution_log").fetchall()
+    assert [tuple(r) for r in log] == [(None, "ok")]
+    client.post(post, data=form)
+    assert db.execute("SELECT COUNT(*) FROM conflict_resolution_log").fetchone()[0] == 1
+
+    hidden = client.get(path).get_data(as_text=True)
+    assert "Geen conflicten gevonden" in hidden and "(1 verborgen)" in hidden
+    assert "Coach rijdt zelf" not in hidden
+    shown = client.get(path + "&show_resolved=1").get_data(as_text=True)
+    assert "Coach rijdt zelf" in shown and "Gewijzigd sinds beoordeling" not in shown
+    user.role = "trainer"
+    trainer_view = client.get(path + "&show_resolved=1").get_data(as_text=True)
+    assert "Coach rijdt zelf" in trainer_view and 'name="conflict_key"' not in trainer_view
+    user.role = "coordinator"
+
+    cache = json.loads(db.execute("SELECT matches_json FROM federation_match_cache").fetchone()[0])
+    cache[1]["aanvangsuur"] = "13:20"
+    cache[1]["start"] = "01/01/2030 12:20"
+    cache[1]["einde"] = "01/01/2030 15:20"
+    db.execute("UPDATE federation_match_cache SET matches_json=?", (json.dumps(cache),))
+    changed = client.get(path).get_data(as_text=True)
+    assert "Gewijzigd sinds beoordeling" in changed and "Coach rijdt zelf" in changed
+
+    cache[1]["aanvangsuur"] = "18:00"
+    cache[1]["start"] = "01/01/2030 17:00"
+    cache[1]["einde"] = "01/01/2030 20:00"
+    db.execute("UPDATE federation_match_cache SET matches_json=?", (json.dumps(cache),))
+    gone = client.get(path).get_data(as_text=True)
+    assert "Geen conflicten gevonden" in gone and "Verdwenen / opgelost" in gone
+    delete = {**form, "action": "delete"}
+    assert client.post(post, data=delete).status_code == 302
+    assert db.execute("SELECT COUNT(*) FROM conflict_resolutions").fetchone()[0] == 0
+    assert db.execute("SELECT new_status FROM conflict_resolution_log ORDER BY id DESC").fetchone()[0] is None
+    assert client.post(post, data=delete).status_code == 404
+
+
+def test_roster_team_overlap_and_optional_player_persons(client_db):
+    client, db, _ = client_db
+    db.executescript("""
+        INSERT INTO player_profiles VALUES (2, 'Shared', 'Player');
+        INSERT INTO club_team_players VALUES (1, 2, 1, 'player'), (2, 2, 1, 'player');
+    """)
+    teams = client.get("/conflicts/teamoverlap?season_id=1").get_data(as_text=True)
+    assert "1 gedeelde speler" in teams and "Shared Player" in teams
+    team_key = re.search(r'name="conflict_key" value="(team\|[^"]+)"', teams).group(1)
+
+    persons = client.get("/conflicts/persons?season_id=1").get_data(as_text=True)
+    assert "Test Coach" in persons and "Shared Player" not in persons
+    assert "Toon ook spelers" in persons
+    expanded = client.get("/conflicts/persons?season_id=1&include_players=1").get_data(as_text=True)
+    assert "Shared Player" in expanded and "Alleen trainers tonen" in expanded
+    player_key = re.search(r'name="conflict_key" value="(player\|2\|[^"]+)"', expanded).group(1)
+
+    token = re.search(r'name="csrf_token" value="([^"]+)"', teams).group(1)
+    base = {"csrf_token": token, "season_id": "1", "status": "no_action", "comment": "JU19 speelt niet mee"}
+    post = "/conflicts/resolution"
+    assert client.post(post, data={**base, "conflict_key": team_key, "view": "teamoverlap"}).status_code == 302
+    assert client.post(post, data={**base, "conflict_key": player_key, "view": "persons",
+                                   "include_players": "1"}).status_code == 302
+    types = {r[0]: r[1] for r in db.execute("SELECT conflict_key, conflict_type FROM conflict_resolutions")}
+    assert types == {team_key: "teamoverlap", player_key: "player_persons"}
+    # A saved player conflict stays updatable without the toggle and is not listed as vanished there
+    assert client.post(post, data={**base, "conflict_key": player_key, "view": "persons"}).status_code == 302
+
+    assert "Geen overlap gevonden tussen teams" in client.get("/conflicts/teamoverlap?season_id=1").get_data(as_text=True)
+    assert "Verdwenen / opgelost" not in client.get("/conflicts/persons?season_id=1").get_data(as_text=True)
+    db.execute("INSERT INTO seasons VALUES (2, '2031', 1)")
+    other_season = client.get("/conflicts/teamoverlap?season_id=2").get_data(as_text=True)
+    assert "Verdwenen / opgelost" not in other_season
+
+
+def move_settings(**overrides):
+    return {**tracker.MOVE_SETTINGS_DEFAULTS, "weekdays": [], "max_days": 0, **overrides}
+
+
+def test_candidate_kickoffs_respect_weekdays_notice_and_blocked_dates():
+    original = match("06/03/2030 10:00", "A")
+    settings = move_settings(max_days=3, weekdays=[5, 6], min_lead_days=0,
+                             earliest="10:00", latest="11:00", blocked_dates=["2030-03-09"])
+    today = datetime(2030, 3, 1).date()
+    found = {k.strftime("%d/%m %H:%M") for k in tracker._candidate_kickoffs(original, settings, today)}
+    assert found == {"06/03 10:30", "06/03 11:00", "03/03 10:00", "03/03 10:30", "03/03 11:00"}
+    notice = {**settings, "min_lead_days": 30, "weekdays": [5]}
+    assert {k.day for k in tracker._candidate_kickoffs(original, notice, today)} == {6}
+    assert {k.day for k in tracker._candidate_kickoffs(
+        original, {**settings, "latest_date": "2030-03-02"}, today)} == {6}
+
+
+def test_move_suggestions_only_move_home_matches_and_flag_side_effects():
+    away = match("01/01/2030 10:00", "A", True)
+    home = match("01/01/2030 13:15", "B")
+    late_home = match("01/01/2030 16:30", "C")
+    future = [tracker._with_travel(m, {}) for m in (away, home, late_home)]
+    schedule_ctx = {
+        "estimates": {}, "season_reeks": {"A", "B", "C"},
+        "players_by_reeks": {"A": {1}, "B": {1}, "C": {1}},
+        "names": {1: "Shared Player"}, "people": ({}, {}),
+    }
+    detected = tracker._detect_schedule([dict(m) for m in future], schedule_ctx)
+    target = next(c for c in tracker._conflicts_from_detected(detected)
+                  if {m["reeks"] for m in c["matches"]} == {"A", "B"})
+
+    results = tracker._move_suggestions(future, schedule_ctx, target, move_settings(),
+                                        datetime(2030, 1, 1).date())
+    by_reeks = {r["match"]["reeks"]: r for r in results}
+    assert by_reeks["A"]["movable"] is False and by_reeks["A"]["clean"] == []
+    options = by_reeks["B"]["clean"]
+    assert (options[0]["status"], options[0]["datum"], options[0]["aanvangsuur"]) == ("fixed", "01/01/2030", "13:30")
+    assert options[0]["shift_minutes"] == 15 and options[0]["shift_days"] == 0
+    assert "13:30" in options[0]["message"] and "01/01/2030" in options[0]["message"]
+    assert all(not o["introduced"] and o["aanvangsuur"] != "13:15" for o in options)
+    risky = by_reeks["B"]["with_side_effects"]
+    assert risky and all(o["introduced"] for o in risky)
+    assert not any(match_ref == "13:15" for match_ref in (o["aanvangsuur"] for o in options + risky))
+
+
+def test_player_conflict_targets_are_evaluated_with_players():
+    away = match("01/01/2030 10:00", "A", True)
+    home = match("01/01/2030 13:15", "B")
+    home["thuisploeg"] = home["ploeg"] = "VC Belvoc BELSELE B"
+    future = [tracker._with_travel(m, {}) for m in (away, home)]
+    people = ({("vc belvoc belsele a", "A"): 1, ("vc belvoc belsele b", "B"): 2},
+              {7: {"name": "Pool Player", "teams": {1: "speler", 2: "speler"}, "is_coach": False}})
+    schedule_ctx = {"estimates": {}, "season_reeks": {"A", "B"}, "players_by_reeks": {},
+                    "names": {}, "people": people}
+    detected = tracker._detect_schedule([dict(m) for m in future], schedule_ctx, include_players=True)
+    target = tracker._person_conflict("Pool Player", detected["person_conflicts"]["Pool Player"][0])
+    assert target["type"] == "player_persons"
+    results = tracker._move_suggestions(future, schedule_ctx, target, move_settings(), datetime(2030, 1, 1).date())
+    times = [o["aanvangsuur"] for r in results for o in r["clean"]]
+    assert "13:30" in times and "13:00" not in times
+
+
+def test_move_settings_validation_and_suggestions_route(client_db):
+    client, db, user = client_db
+    page = client.get("/settings/move-suggestions")
+    token = re.search(r'name="csrf_token" value="([^"]+)"', page.get_data(as_text=True)).group(1)
+    form = {"csrf_token": token, "earliest": "10:00", "latest": "19:00", "max_days": "7",
+            "min_lead_days": "10", "latest_date": "2030-06-30", "weekdays": ["5", "6"],
+            "blocked_dates": "2030-01-05 Nieuwjaarsreceptie\n\n2030-01-06"}
+    for bad in ({"earliest": "20:00"}, {"max_days": "-1"}, {"latest_date": "30/06/2030"},
+                {"blocked_dates": "morgen"}, {"earliest": "xx"}):
+        client.post("/settings/move-suggestions", data={**form, **bad})
+        assert db.execute("SELECT COUNT(*) FROM app_settings").fetchone()[0] == 0
+    assert client.post("/settings/move-suggestions", data=form).status_code == 302
+    saved = tracker._load_move_settings(db)
+    assert (saved["earliest"], saved["max_days"], saved["weekdays"]) == ("10:00", 7, [5, 6])
+    assert saved["blocked_dates"] == ["2030-01-05", "2030-01-06"]
+
+    persons = client.get("/conflicts/persons?season_id=1").get_data(as_text=True)
+    assert "Verplaatsingsopties" in persons
+    key = re.search(r'name="conflict_key" value="([^"]+)"', persons).group(1)
+    result = client.get("/conflicts/suggestions", query_string={"key": key, "season_id": 1, "view": "persons"})
+    url = "/conflicts/suggestions?" + urlencode({"key": key, "season_id": 1, "view": "persons"})
+    body = result.get_data(as_text=True)
+    assert result.status_code == 200
+    assert "Uitwedstrijd of wedstrijd buiten de eigen sporthal" in body and "Concept bericht" in body
+    assert client.get("/conflicts/suggestions?key=bad").status_code == 400
+    assert client.get("/conflicts/suggestions?key=person|99|zzz&season_id=1").status_code == 404
+    user.role = "trainer"
+    assert client.get(url).status_code == 403
+    assert client.get("/settings/move-suggestions").status_code == 403
+    assert "Verplaatsingsopties" not in client.get("/conflicts/persons?season_id=1").get_data(as_text=True)

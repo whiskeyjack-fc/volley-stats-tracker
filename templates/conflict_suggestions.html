@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Verplaatsingsopties — VolleyStats{% endblock %}
+{% block content %}
+<h1>Verplaatsingsopties</h1>
+<p><a href="{{ back_url }}">← Terug naar de conflicten</a></p>
+
+<div class="card suggestion-card">
+  <h2 class="chart-title">{{ conflict.title }}</h2>
+  <table class="table">
+    <thead>
+      <tr><th>Reeks</th><th>Thuisploeg</th><th>Bezoekersploeg</th><th>Datum</th><th class="col-time">Aanvang</th><th>Sporthal</th></tr>
+    </thead>
+    <tbody>
+      {% for m in conflict.matches %}
+      <tr>
+        <td><span class="reeks-badge">{{ m.reeks }}</span></td>
+        <td>{{ m.thuisploeg }}</td>
+        <td>{{ m.bezoekersploeg }}</td>
+        <td>{{ m.datum | weekday_nl }} {{ m.datum }}</td>
+        <td class="col-time">{{ m.aanvangsuur }}</td>
+        <td>{{ m.sporthal }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card suggestion-card suggestion-disclaimer" role="note">
+  <p><strong>Enkel een voorstel.</strong> Elk voorstel is gecontroleerd op sporthalbezetting, overlap tussen teams met
+    gedeelde spelers en persoonlijke conflicten van trainers. Het systeem kent <em>niet</em>: ander gebruik van de sporthal
+    (trainingen, scholen, andere clubs), de beschikbaarheid van scheidsrechters en tafelploeg, de verplaatsingsregels en
+    -termijnen van de federatie, en of de tegenpartij akkoord gaat.</p>
+  <p>Zoekinstellingen: aanvang tussen {{ settings.earliest }} en {{ settings.latest }} (stappen van {{ step }} min),
+    tot {{ settings.max_days }} dagen verschuiving, minstens {{ settings.min_lead_days }} dagen vooraf voor een andere dag.
+    <a href="{{ url_for('move_suggestions_settings') }}">Instellingen aanpassen</a></p>
+</div>
+
+{% for s in suggestions %}
+{% set m = s.match %}
+<div class="card suggestion-card">
+  <h2 class="chart-title">
+    <span class="reeks-badge">{{ m.reeks }}</span>
+    {{ m.thuisploeg }} – {{ m.bezoekersploeg }}
+    <span class="suggestion-meta">{{ m.datum | weekday_nl }} {{ m.datum }} {{ m.aanvangsuur }}</span>
+  </h2>
+  {% if not s.movable %}
+  <p class="suggestion-meta">Uitwedstrijd of wedstrijd buiten de eigen sporthal: verplaatsen vraagt eerst het akkoord van de
+    tegenpartij en van de federatie. Voor deze wedstrijd worden geen voorstellen berekend; kies bij voorkeur een thuiswedstrijd
+    om te verplaatsen.</p>
+  {% elif not s.clean and not s.with_side_effects %}
+  <p class="empty-state">Geen geschikt alternatief gevonden binnen de huidige instellingen ({{ s.evaluated }} tijdstippen onderzocht).</p>
+  {% else %}
+    {% for label, options in (('Zonder nieuwe conflicten', s.clean), ('Met nieuwe conflicten (enkel ter info)', s.with_side_effects)) %}
+    {% if options %}
+    <h3 class="suggestion-subtitle">{{ label }}</h3>
+    <div class="conflict-table-wrap">
+      <table class="table">
+        <thead>
+          <tr><th>Nieuw tijdstip</th><th>Verschuiving</th><th>Effect</th></tr>
+        </thead>
+        <tbody>
+          {% for o in options %}
+          <tr>
+            <td>{{ o.datum | weekday_nl }} {{ o.datum }} · {{ o.aanvangsuur }}</td>
+            <td>
+              {% if o.shift_days == 0 %}zelfde dag{% else %}{{ '%+d' % o.shift_days }} dag{{ 'en' if o.shift_days | abs != 1 else '' }}{% endif %}
+              {% if o.shift_minutes %}· {{ '%+d' % o.shift_minutes }} min{% endif %}
+            </td>
+            <td>
+              {% if o.status == 'fixed' %}<span class="status-badge status-ok">Lost dit conflict op</span>
+              {% elif o.status == 'downgraded' %}<span class="status-badge status-consider_moving">Conflict wordt een waarschuwing</span>
+              {% else %}<span class="status-badge status-consider_moving">Lost deels op: andere wedstrijden overlappen nog</span>{% endif %}
+              {% if o.also_fixed %}<div class="suggestion-meta">Lost ook op: {{ o.also_fixed | join('; ') }}</div>{% endif %}
+              {% if o.introduced %}<div class="suggestion-warn">Nieuw conflict: {{ o.introduced | join('; ') }}</div>{% endif %}
+              <details class="suggestion-message">
+                <summary>Concept bericht aan tegenpartij</summary>
+                <textarea readonly rows="9" aria-label="Concept bericht">{{ o.message }}</textarea>
+              </details>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% endfor %}
+  {% endif %}
+</div>
+{% endfor %}
+
+<style>
+.suggestion-card { padding: 1rem; margin-bottom: 1rem; }
+.suggestion-card .chart-title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: 0; }
+.suggestion-disclaimer { border-left: 3px solid var(--yellow); font-size: 0.85rem; }
+.suggestion-disclaimer p { margin: 0 0 .5rem; }
+.suggestion-meta { color: var(--muted); font-size: 0.8rem; font-weight: 400; }
+.suggestion-warn { color: var(--red); font-size: 0.8rem; margin-top: .25rem; }
+.suggestion-subtitle { font-size: 0.85rem; margin: 1rem 0 .4rem; color: var(--muted); }
+.suggestion-message { margin-top: .4rem; }
+.suggestion-message summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
+.suggestion-message textarea {
+  width: 100%; margin-top: .35rem; padding: .4rem .5rem; box-sizing: border-box;
+  background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius); font: inherit; font-size: 0.8rem;
+}
+.col-time { width: 70px; text-align: center; }
+.status-badge {
+  display: inline-block; padding: .15em .6em; border-radius: 999px; font-size: 0.72rem; font-weight: 700;
+  border: 1px solid var(--border);
+}
+.status-ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); background: color-mix(in srgb, var(--green) 15%, transparent); }
+.status-consider_moving { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 40%, transparent); background: color-mix(in srgb, var(--yellow) 15%, transparent); }
+@media (max-width: 600px) { .suggestion-card .table { font-size: 0.8rem; } }
+</style>
+{% endblock %}
