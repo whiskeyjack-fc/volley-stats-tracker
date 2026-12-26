@@ -370,14 +370,61 @@ def test_move_suggestions_only_move_home_matches_and_flag_side_effects():
                                         datetime(2030, 1, 1).date())
     by_reeks = {r["match"]["reeks"]: r for r in results}
     assert by_reeks["A"]["movable"] is False and by_reeks["A"]["clean"] == []
-    options = by_reeks["B"]["clean"]
+    options = by_reeks["B"]["other"]
     assert (options[0]["status"], options[0]["datum"], options[0]["aanvangsuur"]) == ("fixed", "01/01/2030", "13:30")
     assert options[0]["shift_minutes"] == 15 and options[0]["shift_days"] == 0
+    assert options[0]["paired_with"] == []
     assert "13:30" in options[0]["message"] and "01/01/2030" in options[0]["message"]
     assert all(not o["introduced"] and o["aanvangsuur"] != "13:15" for o in options)
     risky = by_reeks["B"]["with_side_effects"]
     assert risky and all(o["introduced"] for o in risky)
     assert not any(match_ref == "13:15" for match_ref in (o["aanvangsuur"] for o in options + risky))
+
+
+def hall_schedule_ctx():
+    return {"estimates": {}, "season_reeks": set(), "players_by_reeks": {}, "names": {}, "people": ({}, {})}
+
+
+def test_move_suggestions_prefer_slots_alongside_another_home_match():
+    future = [tracker._with_travel(m, {}) for m in hall_matches("10:00", "10:00", "10:00", "14:15")]
+    ctx = hall_schedule_ctx()
+    detected = tracker._detect_schedule([dict(m) for m in future], ctx)
+    target = tracker._conflicts_from_detected(detected)[0]
+    assert target["type"] == "sporthal" and {m["reeks"] for m in target["matches"]} == {"R0", "R1", "R2"}
+
+    results = tracker._move_suggestions(future, ctx, target, move_settings(), datetime(2030, 1, 1).date())
+    r0 = next(r for r in results if r["match"]["reeks"] == "R0")
+    paired = {o["aanvangsuur"]: o for o in r0["clean"]}
+    # Off-grid kickoff of the other home match is tried; 3 concurrent matches are never proposed
+    assert "14:15" in paired and "13:00" in paired
+    assert all(o["aanvangsuur"] >= "13:00" for o in r0["clean"])
+    assert paired["14:15"]["paired_with"][0]["reeks"] == "R3"
+    assert all(o["paired_with"] for o in r0["clean"])
+    # An otherwise empty hall slot is only offered as an 'other' option
+    assert r0["other"][0]["aanvangsuur"] == "17:30" and r0["other"][0]["paired_with"] == []
+    preview = paired["14:15"]["preview"]
+    assert len(preview) == 4 and sum(1 for x in preview if x["ghost"]) == 1
+
+
+def test_weekend_schedules_cover_saturday_and_sunday_of_home_hall_only():
+    sat = [{**match("05/01/2030 10:00", f"R{i}"), "nr": f"R{i}-1"} for i in range(3)]
+    sun = {**match("06/01/2030 11:00", "R3"), "nr": "R3-1"}
+    next_week = {**match("12/01/2030 11:00", "R4"), "nr": "R4-1"}
+    away = {**match("05/01/2030 14:00", "R5", True), "nr": "R5-1"}
+    weekday = [{**match("01/01/2030 10:00", f"W{i}"), "nr": f"W{i}-1"} for i in range(3)]
+    future = sat + [sun, next_week, away] + weekday
+    groups = tracker._detect_sporthal_conflicts([dict(m) for m in future])
+    by_day = {g["matches"][0]["datum"]: tracker._sporthal_conflict(g) for g in groups}
+
+    weekend, = tracker._weekend_schedules(future, by_day["05/01/2030"])
+    assert [d["datum"] for d in weekend["days"]] == ["05/01/2030", "06/01/2030"]
+    saturday, sunday = weekend["days"]
+    assert [x["reeks"] for x in saturday["matches"]] == ["R0", "R1", "R2"]
+    assert all(x["highlight"] for x in saturday["matches"])
+    assert [(x["reeks"], x["highlight"]) for x in sunday["matches"]] == [("R3", False)]
+
+    weekday_schedule, = tracker._weekend_schedules(future, by_day["01/01/2030"])
+    assert [d["datum"] for d in weekday_schedule["days"]] == ["01/01/2030"]
 
 
 def test_player_conflict_targets_are_evaluated_with_players():
@@ -393,7 +440,7 @@ def test_player_conflict_targets_are_evaluated_with_players():
     target = tracker._person_conflict("Pool Player", detected["person_conflicts"]["Pool Player"][0])
     assert target["type"] == "player_persons"
     results = tracker._move_suggestions(future, schedule_ctx, target, move_settings(), datetime(2030, 1, 1).date())
-    times = [o["aanvangsuur"] for r in results for o in r["clean"]]
+    times = [o["aanvangsuur"] for r in results for o in r["clean"] + r["other"]]
     assert "13:30" in times and "13:00" not in times
 
 
@@ -421,6 +468,7 @@ def test_move_settings_validation_and_suggestions_route(client_db):
     body = result.get_data(as_text=True)
     assert result.status_code == 200
     assert "Uitwedstrijd of wedstrijd buiten de eigen sporthal" in body and "Concept bericht" in body
+    assert "Weekendprogramma thuishal" in body and "Naast een andere thuiswedstrijd" in body
     assert client.get("/conflicts/suggestions?key=bad").status_code == 400
     assert client.get("/conflicts/suggestions?key=person|99|zzz&season_id=1").status_code == 404
     user.role = "trainer"

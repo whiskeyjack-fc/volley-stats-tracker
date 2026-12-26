@@ -26,14 +26,81 @@
 </div>
 
 <div class="card suggestion-card suggestion-disclaimer" role="note">
-  <p><strong>Enkel een voorstel.</strong> Elk voorstel is gecontroleerd op sporthalbezetting, overlap tussen teams met
-    gedeelde spelers en persoonlijke conflicten van trainers. Het systeem kent <em>niet</em>: ander gebruik van de sporthal
-    (trainingen, scholen, andere clubs), de beschikbaarheid van scheidsrechters en tafelploeg, de verplaatsingsregels en
-    -termijnen van de federatie, en of de tegenpartij akkoord gaat.</p>
-  <p>Zoekinstellingen: aanvang tussen {{ settings.earliest }} en {{ settings.latest }} (stappen van {{ step }} min),
+  <p><strong>Enkel een voorstel.</strong> Elk voorstel is gecontroleerd op sporthalbezetting (maximaal 2 wedstrijden tegelijk),
+    overlap tussen teams met gedeelde spelers en persoonlijke conflicten van trainers. Voorstellen <em>naast een andere
+    thuiswedstrijd</em> gaan ervan uit dat het tweede veld vrij is zolang een Belvoc-wedstrijd loopt. Het systeem kent
+    <em>niet</em>: ander gebruik van de sporthal (turnen, badminton, scholen, andere clubs) op de overige tijdstippen, de
+    beschikbaarheid van scheidsrechters en tafelploeg, de verplaatsingsregels en -termijnen van de federatie, en of de
+    tegenpartij akkoord gaat.</p>
+  <p>Zoekinstellingen: aanvang tussen {{ settings.earliest }} en {{ settings.latest }} (stappen van {{ step }} min, plus de aanvangsuren van andere thuiswedstrijden),
     tot {{ settings.max_days }} dagen verschuiving, minstens {{ settings.min_lead_days }} dagen vooraf voor een andere dag.
     <a href="{{ url_for('move_suggestions_settings') }}">Instellingen aanpassen</a></p>
 </div>
+
+{% for w in weekends %}
+<h2 class="chart-title suggestion-section">Weekendprogramma thuishal · {{ w.label }}</h2>
+{% for day in w.days %}
+<div class="card conflict-card">
+  <div class="conflict-date-header">
+    <span aria-hidden="true">📅</span>
+    {{ day.datum | weekday_nl }} {{ day.datum }}
+    <span class="conflict-group-count">{{ day.matches | length }} wedstrijd{{ 'en' if day.matches | length != 1 else '' }}</span>
+  </div>
+  {% if day.matches %}
+  <div class="conflict-timeline" data-min-overlap="3" data-matches='{{ day.matches | tojson }}'></div>
+  {% else %}
+  <p class="empty-state">Geen thuiswedstrijden gepland.</p>
+  {% endif %}
+</div>
+{% endfor %}
+{% endfor %}
+
+{% macro option_rows(options, show_pair) %}
+<div class="conflict-table-wrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Nieuw tijdstip</th><th>Verschuiving</th>{% if show_pair %}<th>Naast</th>{% endif %}<th>Effect</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for o in options %}
+      <tr>
+        <td>{{ o.datum | weekday_nl }} {{ o.datum }} · {{ o.aanvangsuur }}</td>
+        <td>
+          {% if o.shift_days == 0 %}zelfde dag{% else %}{{ '%+d' % o.shift_days }} dag{{ 'en' if o.shift_days | abs != 1 else '' }}{% endif %}
+          {% if o.shift_minutes %}· {{ '%+d' % o.shift_minutes }} min{% endif %}
+        </td>
+        {% if show_pair %}
+        <td>
+          {% for p in o.paired_with %}
+          <div class="suggestion-meta">{{ p.aanvangsuur }} <span class="reeks-badge">{{ p.reeks }}</span> {{ p.thuisploeg }} – {{ p.bezoekersploeg }}</div>
+          {% else %}<span class="suggestion-meta">—</span>{% endfor %}
+        </td>
+        {% endif %}
+        <td>
+          {% if o.status == 'fixed' %}<span class="status-badge status-ok">Lost dit conflict op</span>
+          {% elif o.status == 'downgraded' %}<span class="status-badge status-consider_moving">Conflict wordt een waarschuwing</span>
+          {% else %}<span class="status-badge status-consider_moving">Lost deels op: andere wedstrijden overlappen nog</span>{% endif %}
+          {% if o.also_fixed %}<div class="suggestion-meta">Lost ook op: {{ o.also_fixed | join('; ') }}</div>{% endif %}
+          {% if o.introduced %}<div class="suggestion-warn">Nieuw conflict: {{ o.introduced | join('; ') }}</div>{% endif %}
+          {% if o.preview %}
+          <details class="suggestion-message">
+            <summary>Dagoverzicht thuishal na verplaatsing</summary>
+            <div class="conflict-timeline suggestion-preview" data-min-overlap="3" data-matches='{{ o.preview | tojson }}'></div>
+          </details>
+          {% endif %}
+          <details class="suggestion-message">
+            <summary>Concept bericht aan tegenpartij</summary>
+            <textarea readonly rows="9" aria-label="Concept bericht">{{ o.message }}</textarea>
+          </details>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}
 
 {% for s in suggestions %}
 {% set m = s.match %}
@@ -47,46 +114,31 @@
   <p class="suggestion-meta">Uitwedstrijd of wedstrijd buiten de eigen sporthal: verplaatsen vraagt eerst het akkoord van de
     tegenpartij en van de federatie. Voor deze wedstrijd worden geen voorstellen berekend; kies bij voorkeur een thuiswedstrijd
     om te verplaatsen.</p>
-  {% elif not s.clean and not s.with_side_effects %}
+  {% elif not s.clean and not s.other and not s.with_side_effects %}
   <p class="empty-state">Geen geschikt alternatief gevonden binnen de huidige instellingen ({{ s.evaluated }} tijdstippen onderzocht).</p>
   {% else %}
-    {% for label, options in (('Zonder nieuwe conflicten', s.clean), ('Met nieuwe conflicten (enkel ter info)', s.with_side_effects)) %}
-    {% if options %}
-    <h3 class="suggestion-subtitle">{{ label }}</h3>
-    <div class="conflict-table-wrap">
-      <table class="table">
-        <thead>
-          <tr><th>Nieuw tijdstip</th><th>Verschuiving</th><th>Effect</th></tr>
-        </thead>
-        <tbody>
-          {% for o in options %}
-          <tr>
-            <td>{{ o.datum | weekday_nl }} {{ o.datum }} · {{ o.aanvangsuur }}</td>
-            <td>
-              {% if o.shift_days == 0 %}zelfde dag{% else %}{{ '%+d' % o.shift_days }} dag{{ 'en' if o.shift_days | abs != 1 else '' }}{% endif %}
-              {% if o.shift_minutes %}· {{ '%+d' % o.shift_minutes }} min{% endif %}
-            </td>
-            <td>
-              {% if o.status == 'fixed' %}<span class="status-badge status-ok">Lost dit conflict op</span>
-              {% elif o.status == 'downgraded' %}<span class="status-badge status-consider_moving">Conflict wordt een waarschuwing</span>
-              {% else %}<span class="status-badge status-consider_moving">Lost deels op: andere wedstrijden overlappen nog</span>{% endif %}
-              {% if o.also_fixed %}<div class="suggestion-meta">Lost ook op: {{ o.also_fixed | join('; ') }}</div>{% endif %}
-              {% if o.introduced %}<div class="suggestion-warn">Nieuw conflict: {{ o.introduced | join('; ') }}</div>{% endif %}
-              <details class="suggestion-message">
-                <summary>Concept bericht aan tegenpartij</summary>
-                <textarea readonly rows="9" aria-label="Concept bericht">{{ o.message }}</textarea>
-              </details>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+    <h3 class="suggestion-subtitle">Naast een andere thuiswedstrijd (tweede veld, zonder nieuwe conflicten)</h3>
+    {% if s.clean %}
+    {{ option_rows(s.clean, true) }}
+    {% else %}
+    <p class="empty-state">Geen tijdstip gevonden dat naast een andere thuiswedstrijd loopt zonder nieuwe conflicten.</p>
     {% endif %}
-    {% endfor %}
+    {% if s.other %}
+    <details class="suggestion-other" {% if not s.clean %}open{% endif %}>
+      <summary>Overige tijdstippen (zaal onbekend) · {{ s.other | length }}</summary>
+      <p class="suggestion-meta">Op deze tijdstippen speelt geen andere Belvoc-wedstrijd: controleer of de sporthal vrij is. Tijdstippen vóór {{ unpaired_earliest }} worden niet voorgesteld.</p>
+      {{ option_rows(s.other, false) }}
+    </details>
+    {% endif %}
+    {% if s.with_side_effects %}
+    <h3 class="suggestion-subtitle">Met nieuwe conflicten (enkel ter info)</h3>
+    {{ option_rows(s.with_side_effects, true) }}
+    {% endif %}
   {% endif %}
 </div>
 {% endfor %}
+
+<script src="{{ url_for('static', filename='js/conflict-timeline.js') }}"></script>
 
 <style>
 .suggestion-card { padding: 1rem; margin-bottom: 1rem; }
@@ -98,6 +150,24 @@
 .suggestion-subtitle { font-size: 0.85rem; margin: 1rem 0 .4rem; color: var(--muted); }
 .suggestion-message { margin-top: .4rem; }
 .suggestion-message summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
+.suggestion-section { margin: 1.5rem 0 .6rem; }
+.suggestion-other { margin-top: 1rem; }
+.suggestion-other > summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; }
+.conflict-card { margin-bottom: 1rem; padding: 0; overflow-x: auto; }
+.conflict-date-header {
+  display: flex; align-items: center; gap: .5rem; padding: .6rem 1rem;
+  background: var(--surface2); border-bottom: 1px solid var(--border);
+  font-size: 0.88rem; font-weight: 600; color: var(--fg);
+}
+.conflict-group-count { margin-left: auto; font-size: 0.78rem; font-weight: 400; color: var(--muted); }
+.conflict-table-wrap { overflow-x: auto; }
+.conflict-timeline { padding: .75rem 1rem .5rem; border-bottom: 1px solid var(--border); overflow: hidden; }
+.suggestion-preview { border: 1px solid var(--border); border-radius: var(--radius); margin-top: .35rem; }
+.reeks-badge {
+  display: inline-block; font-family: 'Courier New', monospace; font-size: 0.76rem;
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 4px;
+  padding: 1px 6px; color: var(--gray); letter-spacing: .02em;
+}
 .suggestion-message textarea {
   width: 100%; margin-top: .35rem; padding: .4rem .5rem; box-sizing: border-box;
   background: var(--surface2); color: var(--text); border: 1px solid var(--border);

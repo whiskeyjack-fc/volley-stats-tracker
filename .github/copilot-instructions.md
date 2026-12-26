@@ -37,7 +37,8 @@
   `warmup`/`reserve`/`warmup`/`game` (promo reeksen matching `^(OHP|ODP|OBP)`). This model is
   duplicated intentionally in two places and both must be kept in sync whenever the timing
   offsets change: `_match_segments()` in `app.py` (detection) and `buildRow()` in
-  `conflicts.html` (timeline visualization).
+  `static/js/conflict-timeline.js` (timeline visualization, shared by `conflicts.html` and
+  `conflict_suggestions.html`).
 - Whole-block overlap tests (grouping candidate conflict days) must use strict `<`/`>` —
   never `<=`/`>=`. Inclusive comparisons wrongly count boundary-touching (zero-duration)
   matches as overlapping.

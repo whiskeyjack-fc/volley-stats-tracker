@@ -6171,7 +6171,7 @@ _PROMO_REEKS_RE = re.compile(r'^(OHP|ODP|OBP)', re.IGNORECASE)
 def _match_segments(m):
     """Return a list of (seg_type, start_dt, end_dt) tuples for a match dict.
 
-    Mirrors the timing model in buildRow() (static/js inline in conflicts.html):
+    Mirrors the timing model in buildRow() (static/js/conflict-timeline.js):
       - Non-promo: warmup (kickoff-60 -> kickoff), game (kickoff -> kickoff+120)
       - Promo (OHP/ODP/OBP reeks): warmup (kickoff-150 -> kickoff-90),
         reserve (kickoff-90 -> kickoff-30), warmup (kickoff-30 -> kickoff),
@@ -6668,6 +6668,8 @@ MOVE_SETTINGS_DEFAULTS = {
     "blocked_dates": [],
 }
 MOVE_STEP_MINUTES = 30
+# Slots next to no other home match: the hall is probably used by others in the morning
+MOVE_UNPAIRED_EARLIEST = "12:00"
 MOVE_MAX_CLEAN_OPTIONS = 8
 MOVE_MAX_SIDE_EFFECT_OPTIONS = 3
 _ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
@@ -6750,14 +6752,17 @@ def _shifted_match(m, kickoff):
             'einde': (kickoff + timedelta(hours=2)).strftime(fmt)}
 
 
-def _candidate_kickoffs(m, settings, today):
+def _candidate_kickoffs(m, settings, today, aligned=None):
     """Same-day time shifts plus other allowed days (weekday, notice period, blocked
-    dates and last playing date respected), in MOVE_STEP_MINUTES steps."""
+    dates and last playing date respected), in MOVE_STEP_MINUTES steps. `aligned` maps a
+    date to extra kickoff minutes (e.g. kickoffs of other home matches) that are tried
+    even when they fall off the step grid."""
     original = _kickoff_of(m)
     earliest = datetime.strptime(settings['earliest'], "%H:%M")
     latest = datetime.strptime(settings['latest'], "%H:%M")
     first_minute = earliest.hour * 60 + earliest.minute
     last_minute = latest.hour * 60 + latest.minute
+    grid = set(range(first_minute, last_minute + 1, MOVE_STEP_MINUTES))
     blocked = set(settings['blocked_dates'])
     latest_date = settings['latest_date']
     for day_offset in range(-settings['max_days'], settings['max_days'] + 1):
@@ -6768,7 +6773,8 @@ def _candidate_kickoffs(m, settings, today):
                     or day.isoformat() in blocked
                     or (latest_date and day.isoformat() > latest_date)):
                 continue
-        for minute in range(first_minute, last_minute + 1, MOVE_STEP_MINUTES):
+        extra = {mn for mn in (aligned or {}).get(day, ()) if first_minute <= mn <= last_minute}
+        for minute in sorted(grid | extra):
             kickoff = datetime(day.year, day.month, day.day, minute // 60, minute % 60)
             if kickoff != original:
                 yield kickoff
@@ -6834,14 +6840,76 @@ def _move_message(m, new_match):
     )
 
 
+_BLOCK_FMT = "%d/%m/%Y %H:%M"
+
+
+def _hall_matches_by_day(matches, exclude=None):
+    """Matches in the home hall grouped per date as sorted (block_start, block_end, match)."""
+    by_day = {}
+    for x in matches:
+        if x is exclude or x.get('sporthal') != BELVOC_SPORTHAL:
+            continue
+        try:
+            start = datetime.strptime(x['start'], _BLOCK_FMT)
+            end = datetime.strptime(x['einde'], _BLOCK_FMT)
+        except (KeyError, TypeError, ValueError):
+            continue
+        by_day.setdefault(start.date(), []).append((start, end, x))
+    for entries in by_day.values():
+        entries.sort(key=lambda e: (e[0], e[2].get('reeks') or '', e[2].get('bezoekersploeg') or ''))
+    return by_day
+
+
+def _timeline_match(m, highlight=False, ghost=False, reference=False):
+    """Match fields the conflict timeline (static/js/conflict-timeline.js) needs.
+    `reference` rows (e.g. an away match) are drawn but not counted as hall occupancy."""
+    return {
+        'datum': m.get('datum'), 'aanvangsuur': m.get('aanvangsuur'),
+        'start': m.get('start'), 'einde': m.get('einde'), 'reeks': m.get('reeks'),
+        'ploeg': m.get('ploeg') or m.get('thuisploeg'),
+        'thuisploeg': m.get('thuisploeg'), 'bezoekersploeg': m.get('bezoekersploeg'),
+        'travel_minutes': m.get('travel_minutes') or 0, 'travel_status': m.get('travel_status'),
+        'highlight': highlight, 'ghost': ghost, 'reference': reference,
+    }
+
+
+def _weekend_schedules(future, conflict):
+    """Home-hall programme (Saturday + Sunday, or just the day for a weekday match) for
+    every weekend that holds a home-hall match of `conflict`; conflict matches are flagged."""
+    in_conflict = {(_match_ref(m), m.get('datum'), m.get('aanvangsuur')) for m in conflict['matches']}
+    by_day = _hall_matches_by_day(future)
+    weekends = {}
+    for m in conflict['matches']:
+        day = _parse_datum(m.get('datum'))
+        if day is None or m.get('sporthal') != BELVOC_SPORTHAL:
+            continue
+        weekday = day.weekday()
+        days = (day - timedelta(days=weekday - 5), day - timedelta(days=weekday - 6)) if weekday >= 5 else (day,)
+        weekends[days] = None
+    schedules = []
+    for days in sorted(weekends):
+        schedules.append({
+            'label': f"{days[0]:%d/%m/%Y} – {days[-1]:%d/%m/%Y}" if len(days) > 1 else f"{days[0]:%d/%m/%Y}",
+            'days': [{
+                'datum': d.strftime("%d/%m/%Y"),
+                'matches': [_timeline_match(x, (_match_ref(x), x.get('datum'), x.get('aanvangsuur')) in in_conflict)
+                            for _, _, x in by_day.get(d, [])],
+            } for d in days],
+        })
+    return schedules
+
+
 def _move_suggestions(future, schedule_ctx, conflict, settings, today):
     """For every match of `conflict` return move options (home matches) or an advisory
     note (other matches). Options are verified by re-running the detectors on the
-    affected days with the match moved."""
+    affected days with the match moved. Options whose block overlaps another home-hall
+    match are 'paired' (the second court is assumed free while a Belvoc match is played);
+    options in an otherwise unused hall slot are returned separately as 'other' because
+    other users of the hall are unknown."""
     results = []
     include_players = conflict['type'] == 'player_persons'
     for m in conflict['matches']:
-        info = {'match': m, 'movable': False, 'clean': [], 'with_side_effects': [], 'evaluated': 0}
+        info = {'match': m, 'movable': False, 'clean': [], 'other': [], 'with_side_effects': [], 'evaluated': 0}
         results.append(info)
         if _with_travel(m, schedule_ctx['estimates'])['travel_status'] != 'home':
             continue
@@ -6853,10 +6921,18 @@ def _move_suggestions(future, schedule_ctx, conflict, settings, today):
             continue
         original_day = _parse_datum(m['datum'])
         original_kickoff = _kickoff_of(original)
+        in_hall = original.get('sporthal') == BELVOC_SPORTHAL
+        hall_by_day = _hall_matches_by_day(future, exclude=original) if in_hall else {}
+        aligned = {day: {_kickoff_of(x).hour * 60 + _kickoff_of(x).minute for _, _, x in entries}
+                   for day, entries in hall_by_day.items()}
         base_cache = {}
         options = []
-        for kickoff in _candidate_kickoffs(original, settings, today):
+        for kickoff in _candidate_kickoffs(original, settings, today, aligned):
             moved = _shifted_match(original, kickoff)
+            moved_start = datetime.strptime(moved['start'], _BLOCK_FMT)
+            moved_end = datetime.strptime(moved['einde'], _BLOCK_FMT)
+            paired_with = [x for start, end, x in hall_by_day.get(kickoff.date(), [])
+                           if start < moved_end and end > moved_start]
             dates = set()
             for day in (original_day, kickoff.date()):
                 dates.update((day + timedelta(days=d)).strftime("%d/%m/%Y") for d in (-1, 0, 1))
@@ -6874,8 +6950,9 @@ def _move_suggestions(future, schedule_ctx, conflict, settings, today):
                 continue
             base_idents = {(c['key'], involved) for c, involved in base}
             cand_idents = {(c['key'], involved) for c, involved in evaluated}
-            introduced = [c['title'] for c, involved in evaluated
-                          if involved and (c['key'], True) not in base_idents]
+            new_conflicts = [c for c, involved in evaluated
+                             if involved and (c['key'], True) not in base_idents]
+            introduced = [c['title'] for c in new_conflicts]
             also_fixed = [c['title'] for c, involved in base
                           if involved and c['key'] != conflict['key'] and (c['key'], True) not in cand_idents]
             options.append({
@@ -6886,12 +6963,51 @@ def _move_suggestions(future, schedule_ctx, conflict, settings, today):
                 'shift_minutes': (kickoff.hour * 60 + kickoff.minute) - (original_kickoff.hour * 60 + original_kickoff.minute),
                 'introduced': introduced,
                 'also_fixed': also_fixed,
+                'paired_with': [{k: x.get(k) or '' for k in ('reeks', 'thuisploeg', 'bezoekersploeg', 'aanvangsuur')}
+                                for x in paired_with],
                 'message': _move_message(m, moved),
+                '_moved': moved,
+                '_new': new_conflicts,
+                '_day': kickoff.date(),
             })
         options.sort(key=lambda o: (_MOVE_STATUS_RANK[o['status']], len(o['introduced']),
                                     abs(o['shift_days']), abs(o['shift_minutes'])))
-        info['clean'] = [o for o in options if not o['introduced']][:MOVE_MAX_CLEAN_OPTIONS]
+        options = [o for o in options if o['paired_with'] or o['aanvangsuur'] >= MOVE_UNPAIRED_EARLIEST]
+        clean = [o for o in options if not o['introduced']]
+        info['clean'] = [o for o in clean if o['paired_with']][:MOVE_MAX_CLEAN_OPTIONS]
+        info['other'] = [o for o in clean if not o['paired_with']][:MOVE_MAX_CLEAN_OPTIONS]
         info['with_side_effects'] = [o for o in options if o['introduced']][:MOVE_MAX_SIDE_EFFECT_OPTIONS]
+        # The day overview draws the hall programme plus every match of the original conflict
+        # that stays put and of any newly introduced conflict (away matches with their travel),
+        # so the absence or presence of overlap is visible in one view.
+        for o in info['clean'] + info['other'] + info['with_side_effects']:
+            if in_hall:
+                moved_key = (ref, o['datum'], o['aanvangsuur'])
+                related = {(_match_ref(x), x.get('datum'), x.get('aanvangsuur')) for x in conflict['matches'] if x is not m}
+                related.update((_match_ref(x), x.get('datum'), x.get('aanvangsuur'))
+                               for c in o['_new'] for x in c['matches'])
+                related.discard(moved_key)
+                day_matches, shown = [], set()
+                for _, _, x in hall_by_day.get(o['_day'], []):
+                    key = (_match_ref(x), x.get('datum'), x.get('aanvangsuur'))
+                    shown.add(key)
+                    day_matches.append(_timeline_match(x, highlight=key in related))
+                extra = [x for x in conflict['matches'] if x is not m] + [x for c in o['_new'] for x in c['matches']]
+                for x in extra:
+                    key = (_match_ref(x), x.get('datum'), x.get('aanvangsuur'))
+                    if key in shown or key == moved_key or _parse_datum(x.get('datum')) != o['_day']:
+                        continue
+                    shown.add(key)
+                    day_matches.append(_timeline_match(_with_travel(x, schedule_ctx['estimates']),
+                                                       highlight=True, reference=True))
+                day_matches.append(_timeline_match(o['_moved'], ghost=True))
+                o['preview'] = sorted(day_matches, key=lambda x: datetime.strptime(x['start'], _BLOCK_FMT))
+            else:
+                o['preview'] = []
+        for o in options:
+            o.pop('_moved')
+            o.pop('_new')
+            o.pop('_day')
     return results
 
 
@@ -6952,7 +7068,8 @@ def conflicts_suggestions():
     if teams:
         back_args["team"] = teams
     return render_template("conflict_suggestions.html", conflict=conflict, suggestions=suggestions,
-                           settings=settings, step=MOVE_STEP_MINUTES,
+                           weekends=_weekend_schedules(ctx["schedule"]["future"], conflict),
+                           settings=settings, step=MOVE_STEP_MINUTES, unpaired_earliest=MOVE_UNPAIRED_EARLIEST,
                            back_url=url_for("conflicts_" + view, **back_args))
 
 
